@@ -94,17 +94,23 @@ describe("consult flow — directory entry (?doctor=) goes through intake", () =
   });
 
   it("sends the raw internal urgency values to the backend (display labels separate)", () => {
-    expect(consultPage).toContain(
-      'const URGENCY_LEVELS = ["Faible", "Moyenne", "Haute", "Critique"];',
-    );
-    // Display mapping is used for labels only.
-    expect(consultPage).toContain("urgencyLabel(u)");
+    // The urgency wizard cards carry the RAW internal values — the exact
+    // backend values (DB default "Moyenne") must never change. Display
+    // labels come from urgencyLabel() only.
+    for (const raw of ["Faible", "Moyenne", "Haute", "Critique"]) {
+      expect(consultPage).toContain(`value: "${raw}"`);
+      expect(consultPage).toContain(`label: urgencyLabel("${raw}")`);
+    }
     expect(consultPage).not.toContain('urgencyLevel: urgencyLabel');
     expect(consultPage).toContain("urgencyLevel: urgency,");
   });
 
-  it("uses the custom SpecialtySelect instead of a native <select>", () => {
-    expect(consultPage).toContain("SpecialtySelect");
+  it("the specialty card renders ALL options in front as raw-value tiles (no native select)", () => {
+    // The wizard shows every specialty as a tappable tile (one question per
+    // card) instead of the closed picker used before the Dec 2026 redesign.
+    expect(consultPage).toContain("iw-grid");
+    expect(consultPage).toContain("iw-tile");
+    expect(consultPage).toContain("specialtyOptions.map");
     // No native select/option pair left on the consult page.
     expect(consultPage).not.toMatch(/<select[\s>]/);
     expect(consultPage).not.toMatch(/<option[\s>]/);

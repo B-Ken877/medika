@@ -85,13 +85,17 @@ const config = {
   moncashClientId: env('MONCASH_CLIENT_ID', ''),
   moncashClientSecret: env('MONCASH_CLIENT_SECRET', ''),
   paymentSimulation: bool('PAYMENT_SIMULATION', false),
-  // Open beta simulation: when true, EVERY authenticated user may run the
-  // isolated simulated payment in ANY deployment stage (including production).
-  // Explicit server-side switch — nothing client-side can enable it, and it
-  // still refuses to run when the real MonCash production mode is configured.
-  // Intended for the beta period ("all accounts are beta testers"); unset it
-  // to fall back to the allowlist-gated behavior (no code change needed).
-  paymentSimulationOpen: bool('PAYMENT_SIMULATION_OPEN', false),
+  // Open beta simulation: EVERY authenticated user may run the isolated
+  // simulated payment in ANY deployment stage (including production). This is
+  // the CODE DEFAULT during the beta period ("all accounts are beta testers",
+  // owner brief Dec 2026): a beta deployment works with zero payment
+  // configuration instead of quietly 503-ing for everyone but the allowlisted
+  // owner. The switch stays server-side (nothing client-side can enable or
+  // disable it) and it still refuses to run when the real MonCash production
+  // mode is configured (simulationAllowed). Set PAYMENT_SIMULATION_OPEN=false
+  // to fall back to the allowlist-gated behavior (PAYMENT_SIMULATION plus the
+  // test username and/or the beta allowlist below) — no code change needed.
+  paymentSimulationOpen: bool('PAYMENT_SIMULATION_OPEN', true),
   // Exact username resolved from the authenticated DB user; never trust client input.
   paymentSimulationTestUsername: env('PAYMENT_SIMULATION_TEST_USERNAME', '').trim(),
   // Issue #77 — explicit, reversible BETA allowlist: comma-separated exact
@@ -194,11 +198,12 @@ function assertProductionSafety() {
     !config.paymentSimulationTestUsername &&
     config.paymentSimulationBetaUsernames.length === 0
   ) {
-    // Production simulation must be scoped explicitly: either OPEN to every
-    // authenticated user (PAYMENT_SIMULATION_OPEN — the beta period), or
-    // bound to server-verified usernames (the legacy single test username
-    // and/or the issue #77 beta allowlist). Routes must call
-    // simulationAllowed(req.user), never the global form.
+    // Simulation on production must always be SCOPED: OPEN to every
+    // authenticated user (the code default during the beta period —
+    // PAYMENT_SIMULATION_OPEN defaults true), or, when an operator opts out
+    // with PAYMENT_SIMULATION_OPEN=false, bound to server-verified usernames
+    // (the legacy single test username and/or the issue #77 beta allowlist).
+    // Routes must call simulationAllowed(req.user), never the global form.
     problems.push(
       'Payment simulation on production requires PAYMENT_SIMULATION_OPEN (beta: everyone) or PAYMENT_SIMULATION_TEST_USERNAME/PAYMENT_SIMULATION_BETA_USERNAMES'
     );
@@ -219,25 +224,38 @@ function moncashConfigured() {
   return Boolean(config.moncashClientId && config.moncashClientSecret);
 }
 
-/** Simulation is allowed only on NON-production deployments AND sandbox mode.
+/** Simulation is allowed only when sandbox mode is configured (NEVER against
+ * real MonCash: mode=production always fails closed).
  * Deployment stage comes from isProductionDeployment() — VERCEL_ENV-aware so
  * Vercel Preview deployments (NODE_ENV=production, VERCEL_ENV=preview) can
- * run the isolated simulation for everyone, while true production fails
- * closed EXCEPT for explicitly scoped accounts: the open-beta switch
- * (PAYMENT_SIMULATION_OPEN — every authenticated user), the legacy single
- * test username (PAYMENT_SIMULATION_TEST_USERNAME) and/or the reversible
- * beta allowlist (PAYMENT_SIMULATION_BETA_USERNAMES) (issue #77). The
- * username always comes from the authenticated DB user — client input can
- * never assert membership, and removing a username revokes access
- * immediately. Open mode never runs against real MonCash (mode=production). */
-function simulationAllowed(user) {
+ * run the isolated simulation for everyone. True production runs the OPEN
+ * beta by default (paymentSimulationOpen defaults to true in code — every
+ * authenticated user, owner brief Dec 2026); set PAYMENT_SIMULATION_OPEN=false
+ * to restore the allowlist-gated behavior: the legacy single test username
+ * (PAYMENT_SIMULATION_TEST_USERNAME) and/or the reversible beta allowlist
+ * (PAYMENT_SIMULATION_BETA_USERNAMES) (issue #77). The username always comes
+ * from the authenticated DB user — client input can never assert membership,
+ * and removing a username revokes access immediately.
+ *
+ * opts.medication — medication-order payments keep the EXPLICIT opt-in
+ * semantics everywhere (dev included): they are a real-money flow (pharmacy
+ * quotes, delivery) and must never silently become a simulation just because
+ * the consultation open beta is the code default. They ride the isolated
+ * simulation only when PAYMENT_SIMULATION or PAYMENT_SIMULATION_OPEN is set
+ * explicitly in the environment. */
+function simulationAllowed(user, opts = {}) {
   const simulationEnabled = config.paymentSimulation || config.paymentSimulationOpen;
   if (!simulationEnabled || config.moncashMode === 'production') return false;
+  if (opts.medication) {
+    const explicitMaster = process.env.PAYMENT_SIMULATION !== undefined && config.paymentSimulation;
+    const explicitOpen = process.env.PAYMENT_SIMULATION_OPEN !== undefined && config.paymentSimulationOpen;
+    if (!explicitMaster && !explicitOpen) return false;
+  }
   if (!isProductionDeployment()) return true;
   const username = user && typeof user.username === 'string' ? user.username : null;
   if (!username) return false;
-  // Open beta: an explicit server-side switch lets every authenticated user
-  // run the isolated simulation — no per-user allowlist during the beta.
+  // Open beta: every authenticated user may run the isolated simulation —
+  // no per-user allowlist during the beta (code default).
   if (config.paymentSimulationOpen) return true;
   if (config.paymentSimulationTestUsername && username === config.paymentSimulationTestUsername) {
     return true;

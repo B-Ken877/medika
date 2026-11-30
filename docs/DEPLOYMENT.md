@@ -293,32 +293,33 @@ Production protection (fail closed, enforced server-side):
 
 Authorization is account-based and works on any deployment stage:
 
-- `PAYMENT_SIMULATION_OPEN` (beta period) — when `true`, EVERY authenticated
-  user may run the isolated simulation on ANY deployment stage, production
-  included. This is the switch for the current beta ("all accounts are beta
-  testers"): set it alone on the production environment — no allowlist
-  needed. It is an explicit server-side switch (nothing client-side can
-  enable it), it never runs against real MonCash
-  (`MONCASH_MODE=production` keeps simulation off), and unsetting the
-  variable instantly restores the allowlist-gated behavior on the next
-  deploy. The boot guard accepts a production deployment scoped with this
-  flag.
+- `PAYMENT_SIMULATION_OPEN` (beta period) — the CODE DEFAULT is `true` since
+  the Dec 2026 owner brief: EVERY authenticated user may run the isolated
+  simulation on ANY deployment stage, production included, as long as
+  `MONCASH_MODE != production` ("all accounts are beta testers" — a beta
+  deployment needs NO env var for this). The switch stays server-side
+  (nothing client-side can enable or disable it) and it never runs against
+  real MonCash (`MONCASH_MODE=production` keeps simulation off — the day
+  real payments go live, simulation closes by itself). Set
+  `PAYMENT_SIMULATION_OPEN=false` to restore the allowlist-gated behavior
+  (below) on the next deploy. The boot guard accepts a production deployment
+  scoped with this flag.
 - `PAYMENT_SIMULATION_TEST_USERNAME` — the legacy single test account
-  (exact username match).
+  (exact username match). Only consulted when
+  `PAYMENT_SIMULATION_OPEN=false`.
 - `PAYMENT_SIMULATION_BETA_USERNAMES` (issue #77) — a comma-separated
   allowlist for beta testers, e.g.
   `PAYMENT_SIMULATION_BETA_USERNAMES=marie.jean,pierre1`. Membership is
   resolved server-side from the authenticated user; the client can never
-  assert it. On a production deployment at least one scoping mechanism must
-  be set (`PAYMENT_SIMULATION_OPEN`, the test username, or the beta
-  allowlist), or the boot guard refuses to start.
+  assert it. Only consulted when `PAYMENT_SIMULATION_OPEN=false`. On a
+  production deployment with the open beta opted out, at least one
+  allowlist mechanism must be set (the test username or the beta allowlist),
+  or the boot guard refuses to start.
 
-Enable for beta testing (every user can simulate): Vercel Project "medika" →
-Settings → Environment Variables → add `PAYMENT_SIMULATION_OPEN=true` scoped
-to Production (redeploy after saving). Roll back instantly by unsetting the
-variable — every user falls back to the real MonCash path on the next
-deploy. To simulate for only SOME accounts instead, use
-`PAYMENT_SIMULATION=true` plus `PAYMENT_SIMULATION_TEST_USERNAME` and/or
+Beta default (every user can simulate): nothing to configure — the code
+default covers it. Restrict to SOME accounts instead: set
+`PAYMENT_SIMULATION_OPEN=false` plus `PAYMENT_SIMULATION=true` and
+`PAYMENT_SIMULATION_TEST_USERNAME` and/or
 `PAYMENT_SIMULATION_BETA_USERNAMES=<comma-separated usernames>`. Affected
 users fall back to the real MonCash path when their access is revoked — no
 code change, no migration, nothing to clean up: previously recorded

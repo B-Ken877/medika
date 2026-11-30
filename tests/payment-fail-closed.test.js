@@ -1,9 +1,11 @@
 /**
- * Payment fail-closed tests — simulation DISABLED (the default everywhere).
+ * Payment fail-closed tests — simulation DISABLED (opt-out posture).
  *
- * Worker env: NO PAYMENT_SIMULATION, no MonCash credentials, REQUIRE_PAYMENT
- * enabled. Proves the ordinary flow is preserved and that nothing a client
- * sends can flip the server into simulation mode.
+ * Worker env: NO PAYMENT_SIMULATION, PAYMENT_SIMULATION_OPEN=false (the
+ * explicit opt-out — open beta is now the CODE default, see src/config.js),
+ * no MonCash credentials, REQUIRE_PAYMENT enabled. Proves the ordinary flow
+ * is preserved when an operator disables the open beta, and that nothing a
+ * client sends can flip the server into simulation mode.
  *
  * Covers: mode discovery reports false, client-supplied simulation flags are
  * ignored (the REAL MonCash branch runs — 503 without credentials, never a
@@ -18,7 +20,10 @@
 process.env.REQUIRE_PAYMENT = 'true';
 process.env.MONCASH_CLIENT_ID = '';
 process.env.MONCASH_CLIENT_SECRET = '';
-// PAYMENT_SIMULATION deliberately NOT set — simulation disabled (the default).
+// Open beta is the CODE default now — this suite tests the opt-out posture
+// (operator sets PAYMENT_SIMULATION_OPEN=false), so it must be explicit.
+process.env.PAYMENT_SIMULATION_OPEN = 'false';
+// PAYMENT_SIMULATION deliberately NOT set — simulation disabled under the opt-out.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const h = await import('./helpers');

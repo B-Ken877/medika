@@ -1620,3 +1620,168 @@
   .app-shell .cf .textarea { transition: none; }
   .app-shell .cf .list .row { transition: none; }
 }
+
+/* ── Intake wizard — one question per card (iw-*) ─────────────────────────
+   The manual intake (/app/consult) is a CONVERSATION, not a form: each
+   question gets its own card with a friendly question, its own progress
+   dots and its own Next button (owner brief, Dec 2026). Every rule stays
+   scoped under .app-shell .cf — the shared globals keep their look
+   everywhere else (issue #99 governance). */
+
+/* Card entrance — a soft rise, never a page jump. The keyframes ship in
+   globals.css next to the other entrance keyframes (scs-rise precedent). */
+.app-shell .cf .iw-card {
+  animation: iw-enter 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Progress header: "Etap X sou 3" + dots */
+.app-shell .cf .iw-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.app-shell .cf .iw-eyebrow {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--green-600);
+}
+.app-shell .cf .iw-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.app-shell .cf .iw-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(13, 58, 50, 0.16);
+  transition: background 0.15s ease, width 0.15s ease;
+}
+.app-shell .cf .iw-dot.done { background: var(--green-500); }
+.app-shell .cf .iw-dot.active { width: 22px; background: var(--green-600); }
+
+/* Friendly question block */
+.app-shell .cf .iw-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--pt-mint-150);
+  color: var(--green-700);
+  margin-bottom: 10px;
+}
+.app-shell .cf .iw-title {
+  font-size: clamp(1.5rem, 6vw, 1.9rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin: 0 0 4px;
+}
+.app-shell .cf .iw-sub {
+  color: var(--text-secondary);
+  font-size: 14.5px;
+  margin: 0 0 16px;
+}
+
+/* Preselected-doctor note rides inside card 1 */
+.app-shell .cf .iw-doctor-note { margin-top: 14px; box-shadow: none; border-radius: 14px; }
+.app-shell .cf .iw-field { margin-top: 14px; }
+.app-shell .cf .iw-assist { margin-top: 12px; margin-bottom: 0; }
+.app-shell .cf .iw-next { margin-top: 18px; }
+
+/* Urgency options — big tappable cards */
+.app-shell .cf .iw-options {
+  display: grid;
+  gap: 10px;
+}
+.app-shell .cf .iw-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  border: 1.5px solid var(--pt-card-border);
+  background: var(--pt-glass);
+  border-radius: 14px;
+  padding: 13px 16px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+.app-shell .cf .iw-option:hover { border-color: var(--green-500); }
+.app-shell .cf .iw-option:active:not(:disabled) { transform: scale(0.985); }
+.app-shell .cf .iw-option.selected {
+  border-color: var(--green-600);
+  background: var(--pt-mint-100);
+  box-shadow: 0 0 0 1px var(--green-600), 0 10px 24px -12px rgba(20, 91, 80, 0.4);
+}
+.app-shell .cf .iw-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.app-shell .cf .iw-option-label {
+  font-weight: 700;
+  font-size: 15px;
+  color: var(--text-primary, inherit);
+}
+.app-shell .cf .iw-option-desc {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.app-shell .cf .iw-check {
+  color: var(--green-600);
+  flex-shrink: 0;
+}
+
+/* Specialty tiles — ALL options in front as a responsive grid */
+.app-shell .cf .iw-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 10px;
+}
+.app-shell .cf .iw-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  border: 1.5px solid var(--pt-card-border);
+  background: var(--pt-glass);
+  border-radius: 14px;
+  padding: 13px 14px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+.app-shell .cf .iw-tile:hover { border-color: var(--green-500); }
+.app-shell .cf .iw-tile:active:not(:disabled) { transform: scale(0.985); }
+.app-shell .cf .iw-tile.selected {
+  border-color: var(--green-600);
+  background: var(--pt-mint-100);
+  box-shadow: 0 0 0 1px var(--green-600), 0 10px 24px -12px rgba(20, 91, 80, 0.4);
+}
+.app-shell .cf .iw-tile-label {
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--text-primary, inherit);
+  line-height: 1.25;
+}
+.app-shell .cf .iw-tile-price {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--green-700);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell .cf .iw-card { animation: none; }
+  .app-shell .cf .iw-option { transition: none; }
+  .app-shell .cf .iw-tile { transition: none; }
+  .app-shell .cf .iw-dot { transition: none; }
+}

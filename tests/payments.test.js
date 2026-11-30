@@ -13,6 +13,11 @@ process.env.PAYMENT_SIMULATION = 'true';
 process.env.MONCASH_MODE = 'sandbox';
 process.env.REQUIRE_PAYMENT = 'true';
 process.env.MONCASH_CLIENT_ID = ''; // no real credentials → provider path fails closed
+// Open beta is the CODE default now (see src/config.js) — this suite tests
+// the MASTER-SWITCH posture including the boot-guard refusal, so the open
+// switch is pinned OFF here (otherwise production would be legitimately
+// scoped open-beta and the guard below would correctly accept it).
+process.env.PAYMENT_SIMULATION_OPEN = 'false';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 const h = await import('./helpers');

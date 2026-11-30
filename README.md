@@ -90,7 +90,7 @@ Scripts: `npm run migrate` · `npm run import-json` (JSON→PG migration) · `np
 
 ## 💳 MonCash
 
-Official Digicel REST API (`/Api/oauth/token`, `/Api/v1/CreatePayment`, `/Api/v1/RetrieveOrderPayment`, `/Api/v1/RetrieveTransactionPayment`), sandbox + production modes. Server-side verification only; consultation creation requires a verified payment. Simulated payments exist strictly for dev/sandbox (`PAYMENT_SIMULATION=true` + non-production + sandbox mode) and, on any stage, for explicitly scoped accounts: open beta for everyone (`PAYMENT_SIMULATION_OPEN=true` — the current beta mode) or allowlisted accounts (`PAYMENT_SIMULATION_TEST_USERNAME` and/or the reversible beta allowlist `PAYMENT_SIMULATION_BETA_USERNAMES` — see `docs/DEPLOYMENT.md`).
+Official Digicel REST API (`/Api/oauth/token`, `/Api/v1/CreatePayment`, `/Api/v1/RetrieveOrderPayment`, `/Api/v1/RetrieveTransactionPayment`), sandbox + production modes. Server-side verification only; consultation creation requires a verified payment. Simulated payments are the **code default for the whole beta** (`PAYMENT_SIMULATION_OPEN` defaults to `true` in `src/config.js` — every authenticated user, on any deployment stage, until `MONCASH_MODE=production` goes live, which turns simulation off by itself). Set `PAYMENT_SIMULATION_OPEN=false` to restore the allowlist-gated behavior (`PAYMENT_SIMULATION` plus `PAYMENT_SIMULATION_TEST_USERNAME` and/or the reversible beta allowlist `PAYMENT_SIMULATION_BETA_USERNAMES` — see `docs/DEPLOYMENT.md`).
 
 ---
 
@@ -102,6 +102,7 @@ See `docs/DEPLOYMENT.md` § "Remaining manual configuration and security tasks" 
 
 ## 📋 Change Log
 
+- **2026-12 (open-beta payments + intake wizard)**: the manual intake became a card-by-card wizard (one friendly question per card — symptoms → urgency → specialty → doctor), and simulated payments became the code default for everyone during the beta (`PAYMENT_SIMULATION_OPEN` defaults `true`; set `false` to restore the allowlist posture, auto-closes when `MONCASH_MODE=production`).
 - **2026-10 (single-project consolidation)**: one Vercel project ("medika") via Vercel Services — `web` (medika-web → `/`), `admin` (medika-admin → `/admin`), `api` (repo root → `/api`, `/payment`, `/uploads`, `/ws`); frontends became pure same-origin clients (API_ORIGIN proxy removed); admin logout redirect basePath fix; routing pinned by `tests/vercel-services.test.js`.
 - **2026-10 (Vercel migration)**: Phase 1 audit (`docs/VERCEL_MIGRATION_AUDIT.md`); PostgreSQL schema + repositories; JWT auth; MonCash server-side verification; reconstructed tickets/notes/medical-history endpoints (from client contracts — production implementations were never committed); Vercel Blob uploads; realtime hub with optional Redis; 94 backend tests; secrets scrubbed from this README.
 - **2026-07**: medical history + consultation notes; ticket system rebuild; 60 seed doctors; compact doctor cards; domain + SSL setup.

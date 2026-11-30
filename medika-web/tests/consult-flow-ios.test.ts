@@ -93,11 +93,17 @@ describe("consultation flow — iOS form layer", () => {
     expect(themeSource).toMatch(/\.app-shell \.cf \.btn-primary:active:not\(:disabled\) \{[\s\S]*?transform: scale\(0\.97\)/);
   });
 
-  it("the flow's logic and copy are untouched (labels + raw backend values)", () => {
-    expect(consultPage).toContain("Jwenn yon doktè");
+  it("the wizard keeps the flow's logic contract (payload + raw values, no native select)", () => {
+    // Dec 2026 redesign: the single intake form became a card-by-card
+    // wizard — the questions ARE the page copy now, one per card.
+    expect(consultPage).toContain("Kisa ou gen?");
+    expect(consultPage).toContain("Ki jan sitiyasyon an ijan?");
+    expect(consultPage).toContain("Ki kalite swen ou bezwen?");
+    // The backend contract is untouched: the same payload field, the same
+    // raw urgency values behind the new option cards.
     expect(consultPage).toContain('urgencyLevel: urgency,');
-    expect(consultPage).toContain("<SpecialtySelect");
-    // The wrapper class is the ONLY markup change — no native select appears.
+    expect(consultPage).toContain('value: "Moyenne"');
+    // The wizard renders options as buttons/tiles — no native select appears.
     expect(consultPage).not.toMatch(/<select[\s>]/);
   });
 });

@@ -12,6 +12,12 @@
  * patient → doctor workflow without MonCash, duplicate-submission safety,
  * runtime fail-closed when the deployment stage flips to production, client
  * flag distrust, and the assertProductionSafety boot-guard matrix.
+ *
+ * NOTE (Dec 2026): open beta is the CODE default now (see src/config.js).
+ * This suite tests the MASTER-SWITCH + stage-gate behavior, so it pins
+ * PAYMENT_SIMULATION_OPEN=false — the "runtime fail-closed when the stage
+ * flips to production" blocks below are only meaningful in the opt-out
+ * posture (the open beta intentionally keeps working on production).
  */
 'use strict';
 
@@ -23,6 +29,7 @@ process.env.REQUIRE_PAYMENT = 'true';
 process.env.MONCASH_CLIENT_ID = ''; // no real credentials → provider path fails closed
 process.env.NODE_ENV = 'production'; // exactly like a Vercel Preview build
 process.env.VERCEL_ENV = 'preview';
+process.env.PAYMENT_SIMULATION_OPEN = 'false'; // opt-out posture — see header note
 process.env.JWT_SECRET = 'test-secret-0123456789abcdef0123456789abcdef'; // satisfies the production checks
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';

@@ -2240,6 +2240,8 @@ a.row:hover, button.row:hover { border-color: var(--gray-400); box-shadow: var(-
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes scs-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes scs-rise { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: none; } }
+/* Intake wizard card entrance (/app/consult — one question per card) */
+@keyframes iw-enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 
 /* ── Modal ──────────────────────────────────────────────────────────────── */
 

@@ -16,7 +16,9 @@
  *     continuation on production without MonCash credentials;
  *   - the legacy single test username still works;
  *   - NON-allowlisted users still fail closed (503) — client-supplied flags,
- *     forged usernames-in-body, or stale simulated rows cannot flip them;
+ *     forged usernames-in-body, or stale simulated rows cannot flip them
+ *     (this suite pins the OPT-OUT posture: PAYMENT_SIMULATION_OPEN=false,
+ *     since open beta is the code default outside of this suite);
  *   - simulated rows stay distinguishable (simulated=true, SIM- ids);
  *   - the boot guard refuses a production deployment with simulation but NO
  *     allowlisted account, and accepts either mechanism alone;
@@ -33,6 +35,9 @@ process.env.REQUIRE_PAYMENT = 'true';
 process.env.MONCASH_CLIENT_ID = ''; // no real credentials → provider path fails closed
 process.env.NODE_ENV = 'production';
 process.env.VERCEL_ENV = 'production'; // TRUE production deployment (issue #77 surface)
+// Open beta is the CODE default now — this suite tests the ALLOWLIST posture,
+// so the open switch must be explicitly OFF here.
+process.env.PAYMENT_SIMULATION_OPEN = 'false';
 process.env.PAYMENT_SIMULATION_TEST_USERNAME = 't.patient';
 // Spacing + duplicate-entry tolerance: t.patient is in BOTH variables.
 process.env.PAYMENT_SIMULATION_BETA_USERNAMES = ' t.patient2 , t.patient,';

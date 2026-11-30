@@ -33,7 +33,7 @@ router.post('/medication-orders/:id/payment/create', authenticate, requireRole('
     const result = await payments.createIntent({
       orderId: req.params.id,
       patientId: req.user.id,
-      simulated: simulationAllowed(req.user),
+      simulated: simulationAllowed(req.user, { medication: true }),
     });
     if (result.outcome === 'NOT_FOUND') return res.status(404).json({ error: 'Demande introuvable.' });
     if (result.outcome === 'INVALID_STATE') return res.status(409).json({ error: 'Le devis doit être accepté avant le paiement.', code: 'QUOTE_NOT_ACCEPTED' });
@@ -46,7 +46,7 @@ router.post('/medication-orders/:id/payment/create', authenticate, requireRole('
     if (result.outcome === 'FAILED') return res.status(409).json({ error: 'Ce paiement a échoué. Contactez Medika pour réinitialiser le paiement.', code: 'PAYMENT_FAILED' });
 
     const payment = result.payment;
-    if (payment.simulated && simulationAllowed(req.user)) {
+    if (payment.simulated && simulationAllowed(req.user, { medication: true })) {
       return res.json({
         success: true, simulated: true, payment,
         redirectUrl: '/payment/simulated?orderId=' + encodeURIComponent(payment.payment_reference),
@@ -93,7 +93,7 @@ router.post('/medication-orders/:id/payment/verify', authenticate, requireRole('
     if (row.status !== 'PENDING') return res.status(409).json({ error: 'Ce paiement n’est plus vérifiable.', code: 'PAYMENT_NOT_PENDING' });
 
     let verified;
-    if (row.simulated && simulationAllowed(req.user)) {
+    if (row.simulated && simulationAllowed(req.user, { medication: true })) {
       verified = {
         reference: row.payment_reference,
         transactionId: 'SIM-' + Buffer.from(row.payment_reference).toString('base64url'),
@@ -136,7 +136,7 @@ router.post('/medication-orders/:id/payment/verify', authenticate, requireRole('
       transactionId: String(verified.transactionId),
       verifiedAmount: Number(verified.amount),
       providerRaw: verified.raw,
-      simulated: Boolean(row.simulated && simulationAllowed(req.user)),
+      simulated: Boolean(row.simulated && simulationAllowed(req.user, { medication: true })),
     });
     if (saved.outcome === 'DUPLICATE_TRANSACTION' || saved.outcome === 'TRANSACTION_CONFLICT') {
       return res.status(409).json({ error: 'Cette transaction MonCash est déjà associée à un autre paiement.', code: 'DUPLICATE_TRANSACTION' });
