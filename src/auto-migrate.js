@@ -46,6 +46,13 @@ const fs = require('fs');
 const path = require('path');
 const { query, withTransaction } = require('./db');
 const MIGRATION_BUNDLE = require('../db/migrations-bundle.js');
+// Migration deltas shipped between full bundle regenerations (e.g. 018 on
+// the hardening branch). Merged + re-sorted with the main bundle so a cold
+// start can never serve a schema older than the code; identical keys are a
+// harmless override (same SQL). Keep this list to files that are NOT yet in
+// db/migrations-bundle.js — drop the delta once the bundle is regenerated.
+const MIGRATION_BUNDLE_DELTA = require('../db/migrations-bundle-018.js');
+const MIGRATIONS = { ...MIGRATION_BUNDLE, ...MIGRATION_BUNDLE_DELTA };
 
 const SPECIALTIES_JSON = path.join(__dirname, '..', 'specialties.json');
 // Arbitrary fixed bigint advisory-lock key for Medika schema changes.
@@ -55,7 +62,7 @@ let pending = null; // module-singleton: one auto-migration per function instanc
 
 /** Ordered [{ name, sql }] straight from the embedded bundle (no fs needed). */
 function migrationEntries() {
-  return Object.entries(MIGRATION_BUNDLE)
+  return Object.entries(MIGRATIONS)
     .map(([name, sql]) => ({ name, sql }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
