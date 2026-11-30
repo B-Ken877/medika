@@ -44,6 +44,7 @@ const deliveryRoutes = require('./routes/deliveries');
 const adminDeliveryRoutes = require('./routes/admin-deliveries');
 const assistRoutes = require('./routes/assist');
 const agentRoutes = require('./routes/agent');
+const adminRosterRoutes = require('./routes/admin-roster');
 
 /**
  * CORS: native clients (Android/OkHttp) send no Origin header and pass
@@ -133,6 +134,7 @@ function createApp() {
   app.use('/api', assistRoutes); // /api/assist/* — patient entry into the HUMAN agent contact center
   app.use('/api', agentRoutes); // /api/agent/* — agent workspace; /api/agent/ops/* supervisor/admin
   app.use('/api', cronRoutes); // /api/crons/* (deadline processor — auth guarded)
+  app.use('/api/admin', adminRosterRoutes); // /api/admin/agents/roster — the migration-018 live board (mounted first)
   app.use('/api/admin', adminRoutes); // router-level admin guard applies to /api/admin/* only
   app.use('/api/admin', adminMedicationOrderRoutes); // /api/admin/pharmacies + /api/admin/medication-orders/* (issue #83, ops side)
   app.use('/api/admin', adminDeliveryRoutes); // /api/admin/delivery-* employees/zones/assignment/expenses/reports (issue #82 delivery scope)

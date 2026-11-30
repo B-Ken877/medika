@@ -32,6 +32,7 @@ const lifecycle = require('../consultation-lifecycle');
 const walletRepo = require('../repos/wallet');
 const medicationOrdersRepo = require('../repos/medication-orders');
 const agentLifecycle = require('../agent-lifecycle');
+const roster = require('../agent-roster');
 const dispatch = require('../notifications/dispatch');
 const { authenticateAdmin } = require('../auth');
 
@@ -128,13 +129,20 @@ async function processAgentOps(req, res, next) {
   try {
     const hub = req.app.locals.hub;
     const offers = await agentLifecycle.processExpiredOffers({ hub });
-    const presence = await agentLifecycle.processStalePresence();
+    const presence = await roster.sweepStalePresence({ hub });
+    const cleanup = await roster.sweepOrphans({ hub });
     const callbacks = await agentLifecycle.processDueCallbacks({ hub });
     res.json({
       ok: true,
       offersExpired: offers.expired,
       offersRerouted: offers.rerouted,
       presenceDropped: presence.dropped,
+      sessionsMarkedForCleanup: presence.markedForCleanup,
+      sessionsRequeued: cleanup.requeued,
+      staleActiveCompleted: cleanup.staleActive,
+      staleWrapUpCompleted: cleanup.staleWrapUp,
+      staleWaitingCancelled: cleanup.staleWaiting,
+      paymentRequestsExpired: cleanup.paymentsExpired,
       callbacksDue: callbacks.due,
       ranAt: new Date().toISOString(),
     });
