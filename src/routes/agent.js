@@ -14,6 +14,7 @@ const { v4: uuidv4 } = require('uuid');
 const { authenticate, requireRole } = require('../auth');
 const ops = require('../repos/agent-ops');
 const lifecycle = require('../agent-lifecycle');
+const roster = require('../agent-roster');
 const usersRepo = require('../repos/users');
 const specialtiesRepo = require('../repos/specialties');
 const consultationsRepo = require('../repos/consultations');
@@ -68,30 +69,81 @@ router.post('/agent/shift/start', authenticate, requireRole(...AGENT_ROLES), gua
 }));
 
 router.post('/agent/shift/end', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
-  const result = await lifecycle.endShift({ agentId: req.user.id, hub: hub(req) });
-  if (!result.ok && result.reason === 'no_active_shift') return res.status(409).json({ error: 'Pa gen vakt aktif' });
-  return res.json({ shift: { id: result.shift.id, status: result.shift.status, endedAt: result.shift.actual_end } });
+  try {
+    const result = await lifecycle.endShift({ agentId: req.user.id, hub: hub(req) });
+    if (!result.ok && result.reason === 'no_active_shift') return res.status(409).json({ error: 'Pa gen vakt aktif' });
+    await roster.stampTransition(req.user.id);
+    roster.broadcastAgent(hub(req), req.user.id);
+    return res.json({ shift: { id: result.shift.id, status: result.shift.status, endedAt: result.shift.actual_end } });
+  } catch (err) {
+    // Production incident fix: an agent ending their shift with an ACTIVE
+    // session must get a typed 409 (the lifecycle refuses to kill a live
+    // call — brief #5), never the unhandled 500 observed on prod
+    // (POST /api/agent/shift/end → Error).
+    if (err.code === 'active_session_exists') {
+      return res.status(409).json({ error: 'Fini oswa remèt sesyon an aktif anvan w fini vakt la', sessionId: err.sessionId });
+    }
+    throw err;
+  }
 }));
 
 router.post('/agent/shift/break/start', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
-  const result = await lifecycle.startBreak({ agentId: req.user.id, hub: hub(req) });
-  if (!result.ok && result.reason === 'no_active_shift') return res.status(409).json({ error: 'Pa gen vakt aktif' });
-  if (result.ok) return res.json({ availability: result.presence.availability });
-  return res.status(409).json({ error: result.reason });
+  try {
+    const result = await lifecycle.startBreak({ agentId: req.user.id, hub: hub(req) });
+    if (!result.ok && result.reason === 'no_active_shift') return res.status(409).json({ error: 'Pa gen vakt aktif' });
+    if (result.ok) {
+      await roster.stampTransition(req.user.id);
+      roster.broadcastAgent(hub(req), req.user.id);
+      return res.json({ availability: result.presence.availability });
+    }
+    return res.status(409).json({ error: result.reason });
+  } catch (err) {
+    // Same typed-409 contract as shift/end (migration 018 audit fix): an
+    // agent on a live call asking for a break is a conflict, never a 500.
+    if (err.code === 'active_session_exists') {
+      return res.status(409).json({ error: 'Fini sesyon an aktif anvan w pran yon pause', sessionId: err.sessionId });
+    }
+    throw err;
+  }
 }));
 
 router.post('/agent/shift/break/end', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
   const result = await lifecycle.endBreak({ agentId: req.user.id, hub: hub(req) });
   if (!result.ok && result.reason === 'no_active_shift') return res.status(409).json({ error: 'Pa gen vakt aktif' });
-  if (result.ok) return res.json({ availability: result.presence.availability });
+  if (result.ok) {
+    await roster.stampTransition(req.user.id);
+    roster.broadcastAgent(hub(req), req.user.id);
+    // Back from break ⇒ first in line for the waiting queue (owner brief):
+    // the FIFO head routes to them immediately, no poll, no cron.
+    await lifecycle.sweepWaiting({ hub: hub(req) });
+    return res.json({ availability: result.presence.availability });
+  }
   return res.status(409).json({ error: result.reason });
 }));
 
 /** Explicit availability change — validated server-side (brief #5 table). */
 router.post('/agent/presence', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
   const next = String(req.body?.availability || '');
+  // Single ownership (migration 018 audit fix): a mid-call agent cannot
+  // rewrite their own presence — busy is owned exclusively by the
+  // authoritative transitions (accept, call end, completion, crash sweep),
+  // so the roster can never show 'available' for someone still on a call,
+  // nor a fake 'wrapping_up' while the call runs.
+  const blocker = await roster.manualPresenceBlock(req.user.id);
+  if (blocker) {
+    return res.status(409).json({
+      error: 'Ou nan yon apèl deja — presans lan swiv apèl la',
+      reason: 'agent_busy',
+      sessionId: blocker.id,
+    });
+  }
   try {
     const presence = await lifecycle.setAvailability({ agentId: req.user.id, next, hub: hub(req) });
+    await roster.stampTransition(req.user.id);
+    roster.broadcastAgent(hub(req), req.user.id);
+    // Queue contract: the instant an agent becomes available, the FIFO head
+    // routes to them automatically.
+    if (next === 'available') await lifecycle.sweepWaiting({ hub: hub(req) });
     return res.json({ availability: presence.availability });
   } catch (err) {
     if (err.code === 'invalid_transition') {
@@ -103,16 +155,29 @@ router.post('/agent/presence', authenticate, requireRole(...AGENT_ROLES), guard(
 
 router.post('/agent/presence/heartbeat', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
   const state = ['connected', 'reconnecting', 'disconnected'].includes(req.body?.connectionState) ? req.body.connectionState : 'connected';
-  const presence = await lifecycle.heartbeat({ agentId: req.user.id, connectionState: state });
+  const presence = await roster.heartbeatHardened({ agentId: req.user.id, connectionState: state, hub: hub(req) });
   if (!presence) await ops.upsertPresence(req.user.id, 'offline', state);
-  return res.json({ heartbeat: new Date().toISOString() });
+  // Heartbeat liveness for the agent's live call (migration 018): touching
+  // the session row keeps the stuck-session sweep's "no activity for N
+  // minutes" definition truthful — an agent on the session workspace with an
+  // open, quiet call is NOT an orphan. Also clears a crash-cleanup marker if
+  // the heartbeat resumed within the grace window.
+  const live = await lifecycle.liveSessionForAgent(req.user.id);
+  if (live) {
+    await roster.bumpSessionActivity(live.id);
+    await roster.clearSessionCleanup(live.id);
+  }
+  return res.json({ heartbeat: new Date().toISOString(), availability: (presence || {}).availability || 'offline' });
 }));
 
 // ─── Offers + queue ──────────────────────────────────────────────────────────
 
 router.get('/agent/queue', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
-  // Lazy self-healing sweep (brief #7): expired offers + waiting re-routes
-  // happen on the agent's own 15s poll — no scheduled job is required.
+  // Lazy self-healing sweeps (brief #7 + migration 018): expired offers,
+  // waiting re-routes, stale presence, orphan sessions and expired payment
+  // requests all run on the agent's own 15s poll — no scheduled job required.
+  await roster.sweepStalePresence({ hub: hub(req) });
+  await roster.sweepOrphans({ hub: hub(req) });
   await lifecycle.sweepWaiting({ hub: hub(req) });
   const { rows } = await require('../db').query(
     `SELECT a.id AS assignment_id, a.session_id, a.offered_at, a.expires_at, s.language, s.specialty, s.reason
@@ -132,9 +197,20 @@ router.get('/agent/queue', authenticate, requireRole(...AGENT_ROLES), guard(asyn
 }));
 
 router.post('/agent/assignments/:id/accept', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
-  const result = await lifecycle.acceptOffer({ assignmentId: req.params.id, agentId: req.user.id, hub: hub(req) });
+  const result = await roster.acceptHardened({ assignmentId: req.params.id, agentId: req.user.id, hub: hub(req) });
   if (!result.ok) {
-    return res.status(result.reason === 'already_active' ? 200 : 409).json({ error: result.reason === 'already_active' ? 'Sesyon an deja aktif pou ou' : 'Of la ekspire oswa pran pa yon lòt ajan' });
+    // already_in_session: single ownership (migration 018) — the agent is
+    // mid-call (or just won another session concurrently); they cannot claim
+    // this one. offer_gone keeps the legacy 409.
+    return res.status(result.reason === 'already_active' ? 200 : 409).json({
+      error: result.reason === 'already_active'
+        ? 'Sesyon an deja aktif pou ou'
+        : result.reason === 'already_in_session'
+          ? 'Ou nan yon apèl deja — fini li anvan ou aksepte yon lòt'
+          : 'Of la ekspire oswa pran pa yon lòt ajan',
+      reason: result.reason,
+      ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+    });
   }
   return res.json({ sessionId: result.session.id, status: result.session.status });
 }));
@@ -164,6 +240,11 @@ async function loadSessionForAgent(req, res) {
 router.get('/agent/sessions/:id', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
   const session = await loadSessionForAgent(req, res);
   if (!session) return;
+  // Any agent-side read of an ACTIVE session also touches its activity
+  // marker (migration 018): the workspace polls every few seconds, which is
+  // itself proof of an engaged agent — the stuck-session sweep must not
+  // mistake a quiet-but-live call for an orphan.
+  if (session.status === 'active') await roster.bumpSessionActivity(session.id);
   const [patient, events, notes, attempts, entry, prRow] = await Promise.all([
     ops.patientSummaryForAgent(session.patient_id),
     ops.eventsFor(session.id),
@@ -214,8 +295,11 @@ router.post('/agent/sessions/:id/specialty', authenticate, requireRole(...AGENT_
   if (!session) return;
   const specialty = String(req.body?.specialty || '').slice(0, 80);
   const price = await specialtiesRepo.priceFor(specialty);
-  await ops.updateSession(session.id, { specialty });
+  // Server-written intake stage (migration 018): a specialty picked = the
+  // wizard is at the doctor step. The admin roster reads this column.
+  await ops.updateSession(session.id, { specialty, intake_stage: 'doctor' });
   await ops.recordEvent({ sessionId: session.id, eventType: 'specialty_selected', actorId: req.user.id, metadata: { specialty, price } });
+  roster.broadcastAgent(hub(req), req.user.id);
   return res.json({ specialty, price });
 }));
 
@@ -227,8 +311,9 @@ router.post('/agent/sessions/:id/doctor', authenticate, requireRole(...AGENT_ROL
   if (!doctor || doctor.role !== 'doctor') {
     return res.status(404).json({ error: 'Doktè pa jwenn' });
   }
-  await ops.updateSession(session.id, { chosen_doctor_id: doctorId });
+  await ops.updateSession(session.id, { chosen_doctor_id: doctorId, intake_stage: 'payment' });
   await ops.recordEvent({ sessionId: session.id, eventType: 'doctor_presented', actorId: req.user.id, metadata: { doctorId, doctorName: doctor.name } });
+  roster.broadcastAgent(hub(req), req.user.id);
   return res.json({ doctorId, doctorName: doctor.name });
 }));
 
@@ -278,12 +363,17 @@ router.post('/agent/sessions/:id/intake', authenticate, requireRole(...AGENT_ROL
     intake_description: description,
     urgency_level: urgencyLevel,
     ...(specialty ? { specialty } : {}),
+    // The wizard auto-advances to the doctor step the moment the member's
+    // form is saved — the stage is written SERVER-side so the admin roster
+    // (and any dead-browser audit) sees the true step of the state machine.
+    intake_stage: 'doctor',
   });
   await ops.recordEvent({
     sessionId: session.id, eventType: 'intake_recorded', actorId: req.user.id,
     // No symptom content in the audit trail — it lives on the session row.
-    metadata: { hasDescription: description.length > 0, urgencyLevel, reasonLength: reason.length, specialty: specialty || null },
+    metadata: { hasDescription: description.length > 0, urgencyLevel, reasonLength: reason.length, specialty: specialty || null, intakeStage: 'doctor' },
   });
+  roster.broadcastAgent(hub(req), req.user.id);
   return res.json({
     intake: {
       description: updated.intake_description || '',
@@ -317,6 +407,12 @@ function paymentRequestView(row) {
 router.post('/agent/sessions/:id/payment-request', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
   const session = await loadSessionForAgent(req, res);
   if (!session) return;
+  // Expiry first (migration 018): the pending-unique referee counts only
+  // genuinely actionable requests. Without this, a request the member never
+  // opened (tab closed before the popup) stays 'pending' past its TTL and
+  // the agent is PERMANENTLY blocked from re-sending — the exact deadlock
+  // the lazy expiry on the member's route alone could not prevent.
+  await paymentRequestsRepo.expireDue();
   if (session.status !== 'active') {
     return res.status(409).json({ error: 'Sesyon an pa aktif — peman mande pandan apèl la' });
   }
@@ -380,6 +476,9 @@ router.post('/agent/sessions/:id/payment-request', authenticate, requireRole(...
       type: 'payment:request', requestId, sessionId: session.id, amount: price, specialty,
     });
   }
+  // Roster + audit: the member's device is now the one holding the ball.
+  await ops.updateSession(session.id, { intake_stage: 'payment' });
+  roster.broadcastAgent(hub(req), req.user.id);
   const notifications = require('../notifications/emit');
   notifications.emit({
     userId: session.patient_id,
@@ -408,6 +507,7 @@ router.post('/agent/sessions/:id/payment-request/cancel', authenticate, requireR
   if (hub(req)) {
     hub(req).publishToUser(session.patient_id, { type: 'payment:request-cancelled', requestId: row.id, sessionId: session.id });
   }
+  roster.broadcastAgent(hub(req), req.user.id);
   return res.json({ status: 'cancelled' });
 }));
 
@@ -434,7 +534,21 @@ router.post('/agent/sessions/:id/call/end', authenticate, requireRole(...AGENT_R
   if (!session) return;
   const failureReason = String(req.body?.failureReason || '');
   await lifecycle.callEnded({ sessionId: session.id, actorId: req.user.id, failureReason, hub: hub(req) });
-  return res.json({ status: 'wrap_up' });
+  // Migration 018: the intake stage follows SERVER-side (form → doctor →
+  // payment → booked → wrapup) so the roster shows the truth even if the
+  // agent's browser is gone; the crash-cleanup marker clears (the session is
+  // heading for completion, not a disconnect re-queue). The write happens
+  // ONLY at the authoritative transition — callEnded actually moving an
+  // ACTIVE session to wrap_up — never as a replay artifact on a session
+  // that was waiting, already completed, or already wrapped.
+  const after = await ops.sessionById(session.id);
+  if (after && after.status === 'wrap_up') {
+    await roster.setIntakeStage(session.id, 'wrapup');
+    await roster.clearSessionCleanup(session.id);
+    await roster.stampTransition(req.user.id);
+    roster.broadcastAgent(hub(req), req.user.id);
+  }
+  return res.json({ status: after ? after.status : session.status });
 }));
 
 router.post('/agent/sessions/:id/complete', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
@@ -446,6 +560,10 @@ router.post('/agent/sessions/:id/complete', authenticate, requireRole(...AGENT_R
       outcome: String(req.body?.outcome || ''), outcomeNote: String(req.body?.outcomeNote || '').slice(0, 2000),
       hub: hub(req),
     });
+    await roster.stampTransition(req.user.id);
+    roster.broadcastAgent(hub(req), req.user.id);
+    // Queue contract: the freed agent takes the waiting head IMMEDIATELY.
+    await lifecycle.sweepWaiting({ hub: hub(req) });
     return res.json({ sessionId: updated.id, status: updated.status, outcome: updated.outcome });
   } catch (err) {
     if (err.code === 'invalid_outcome') return res.status(400).json({ error: ' Rezilta pa valab', allowed: lifecycle.OUTCOMES });
@@ -504,10 +622,26 @@ router.post('/agent/callbacks/:id/result', authenticate, requireRole(...AGENT_RO
   if (!['connected', 'no_answer', 'failed', 'cancelled'].includes(result)) {
     return res.status(400).json({ error: 'Rezilta pa valab' });
   }
-  const out = await lifecycle.recordCallbackResult({
-    callbackId: req.params.id, agentId: req.user.id, result,
-    note: String(req.body?.note || '').slice(0, 1000), hub: hub(req),
-  });
+  if (result === 'connected') {
+    // Single ownership: a busy agent cannot start a callback session.
+    const busy = await roster.activeSessionOfAgent(req.user.id);
+    if (busy) return res.status(409).json({ error: 'Ou nan yon apèl deja — fini li anvan', reason: 'agent_busy', sessionId: busy.id });
+  }
+  let out;
+  try {
+    out = await lifecycle.recordCallbackResult({
+      callbackId: req.params.id, agentId: req.user.id, result,
+      note: String(req.body?.note || '').slice(0, 1000), hub: hub(req),
+    });
+  } catch (err) {
+    // Storage referee (uq_agent_session_agent_active): the agent won another
+    // session between the pre-check and the activation — typed 409, never a
+    // 500; the callback stays assigned to them for later.
+    if (err && err.code === '23505') {
+      return res.status(409).json({ error: 'Ou nan yon apèl deja — fini li anvan', reason: 'agent_busy' });
+    }
+    throw err;
+  }
   if (!out.ok) return res.status(409).json({ error: 'Callback la pa nan yon eta pou yon tantativ' });
   return res.json(out.connected ? { connected: true, sessionId: out.session.id } : { connected: false, retryCount: out.retryCount });
 }));
@@ -515,7 +649,10 @@ router.post('/agent/callbacks/:id/result', authenticate, requireRole(...AGENT_RO
 // ─── Dashboard (brief #17 — metrics derived ONLY from persisted records) ────
 
 router.get('/agent/dashboard', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
-  // Lazy self-healing sweep (see /agent/queue).
+  // Lazy self-healing sweeps (see /agent/queue — migration 018 adds the
+  // orphan-session + payment-expiry sweeps to the same poll).
+  await roster.sweepStalePresence({ hub: hub(req) });
+  await roster.sweepOrphans({ hub: hub(req) });
   await lifecycle.sweepWaiting({ hub: hub(req) });
   const since = new Date();
   since.setHours(0, 0, 0, 0);
