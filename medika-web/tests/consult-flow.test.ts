@@ -19,8 +19,10 @@
  *   4. The urgency internal values sent to the backend stay exactly
  *      "Faible" | "Moyenne" | "Haute" | "Critique" (display labels are
  *      separate, via urgencyLabel()).
- *   5. The specialty picker uses the custom SpecialtySelect (no native
- *      <select>) and keeps raw values as option values.
+ *   5. The specialty step shows every specialty as a visible option tile (a
+ *      radiogroup — no native <select>, no dropdown) and keeps raw values as
+ *      option values. The manual intake is a card wizard (one question per
+ *      card: symptoms → urgency → specialty), see the wizard suite below.
  *   6. The directory page still links to /app/consult?doctor=<id>.
  *   7. Anti-double-submit guard and payment verification remain in place.
  */
@@ -103,11 +105,15 @@ describe("consult flow — directory entry (?doctor=) goes through intake", () =
     expect(consultPage).toContain("urgencyLevel: urgency,");
   });
 
-  it("uses the custom SpecialtySelect instead of a native <select>", () => {
-    expect(consultPage).toContain("SpecialtySelect");
-    // No native select/option pair left on the consult page.
+  it("shows specialties as visible option tiles — no native <select>, no dropdown", () => {
+    // Every option is in front of the patient as a radio tile.
+    expect(consultPage).toContain('role="radiogroup"');
+    expect(consultPage).toContain("aria-checked={selected}");
+    expect(consultPage).toContain("onClick={() => onSpecialtyChange(o.value)}");
+    // No native select/option pair, and the old dropdown picker is gone.
     expect(consultPage).not.toMatch(/<select[\s>]/);
     expect(consultPage).not.toMatch(/<option[\s>]/);
+    expect(consultPage).not.toContain("<SpecialtySelect");
   });
 
   it("SpecialtySelect ships the approved Kreyòl defaults and ARIA wiring", () => {
@@ -156,6 +162,84 @@ describe("consult flow — directory entry (?doctor=) goes through intake", () =
     expect(consultPage).toContain("findDoctors(specialty);");
     // Back from payment re-filters the doctor list (covers the directory path).
     expect(consultPage).toContain("backToDoctors");
+  });
+});
+
+describe("manual intake — card wizard, one question per card", () => {
+  const wizardCss = readFileSync(
+    resolve(__dirname, "../app/app/consult/intake-wizard.css"),
+    "utf8",
+  );
+
+  it("has exactly three cards in order: symptoms → urgency → specialty", () => {
+    expect(consultPage).toContain('const INTAKE_CARDS = ["symptoms", "urgency", "specialty"] as const;');
+    expect(consultPage).toContain("{intakeStep === 0 && (");
+    expect(consultPage).toContain("{intakeStep === 1 && (");
+    expect(consultPage).toContain("{intakeStep === 2 && (");
+    // The card remounts per step so each one gets its own entrance.
+    expect(consultPage).toContain("key={INTAKE_CARDS[intakeStep]}");
+  });
+
+  it("asks each question in a friendly Kreyòl prompt", () => {
+    expect(consultPage).toContain("Kisa w ap santi?");
+    expect(consultPage).toContain("Ki jan sitiyasyon an ijan?");
+    expect(consultPage).toContain("Ki kalite doktè w bezwen?");
+    expect(consultPage).toContain("Pa pè, pran tan w.");
+  });
+
+  it("navigates with explicit Swivan / Retounen — the symptoms card is validated before moving on", () => {
+    expect(consultPage).toContain("const goNextIntake = () => {");
+    expect(consultPage).toMatch(/const goNextIntake = \(\) => \{\s*\n\s*if \(intakeStep === 0 && !symptoms\.trim\(\)\)/);
+    expect(consultPage).toContain("const goBackIntake = () => {");
+    expect(consultPage).toContain("onClick={goNextIntake}");
+    expect(consultPage).toContain("onClick={goBackIntake}");
+    expect(consultPage).toContain("Swivan");
+  });
+
+  it("the final card hands over to onIntakeSubmit with a plain button (no type swap → no accidental submit)", () => {
+    expect(consultPage).toContain("onClick={() => onIntakeSubmit()}");
+    expect(consultPage).toContain("const onIntakeSubmit = (e?: FormEvent) => {");
+    expect(consultPage).not.toContain('type="submit"');
+    // A failed validation sends the patient back to the card that needs fixing.
+    expect(consultPage).toMatch(/if \(!symptoms\.trim\(\)\) \{\s*\n\s*setIntakeStep\(0\);/);
+    expect(consultPage).toMatch(/if \(!specialty\) \{\s*\n\s*setIntakeStep\(INTAKE_CARDS\.length - 1\);/);
+  });
+
+  it("urgency options carry the raw backend values; the display label is separate", () => {
+    expect(consultPage).toContain("URGENCY_LEVELS.map((u) => {");
+    expect(consultPage).toContain("onClick={() => setUrgency(u)}");
+    expect(consultPage).toContain("{urgencyLabel(u)}");
+    // Only the four raw values are ever hinted — nothing invented.
+    expect(consultPage).toMatch(/URGENCY_HINTS[\s\S]{0,40}Faible:[\s\S]*Moyenne:[\s\S]*Haute:[\s\S]*Critique:/);
+  });
+
+  it("the specialty card handles loading and failure (retry) without a dead end", () => {
+    expect(consultPage).toContain('pricesStatus === "loading"');
+    expect(consultPage).toContain('pricesStatus === "error"');
+    expect(consultPage).toContain("setPricesRetry((n) => n + 1)");
+    expect(consultPage).toContain('disabled={!specialty || pricesStatus !== "ready"}');
+  });
+
+  it("shows progress accessibly (progressbar + step text)", () => {
+    expect(consultPage).toContain('role="progressbar"');
+    expect(consultPage).toContain("aria-valuenow={intakeStep + 1}");
+    expect(consultPage).toContain("Etap {intakeStep + 1} sou {INTAKE_CARDS.length}");
+  });
+
+  it("moves focus to the new question's heading on every step change (screen readers)", () => {
+    expect(consultPage).toContain("intakeHeadingRef.current?.focus()");
+    expect(consultPage.match(/ref=\{intakeHeadingRef\}/g)?.length).toBe(3);
+  });
+
+  it("the wizard stylesheet is scoped to the consult flow and respects reduced motion", () => {
+    const selectorLines = wizardCss
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => /^\./.test(l));
+    expect(selectorLines.length).toBeGreaterThan(10);
+    // No selector line ever opens with a bare class — all are under .app-shell .cf.
+    expect(selectorLines.filter((l) => !l.startsWith(".app-shell .cf"))).toEqual([]);
+    expect(wizardCss).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*animation: none/);
   });
 });
 
