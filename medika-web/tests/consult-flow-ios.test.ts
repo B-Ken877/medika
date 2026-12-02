@@ -14,8 +14,9 @@
  *  4. The urgency picker is a true iOS segmented control (pill segments in a
  *     filled track), with reduced-motion suppression.
  *  5. Nothing in the flow's logic or copy changes: validation strings, raw
- *     urgency values and the SpecialtySelect contract stay exactly as the
- *     consult-flow contract tests already assert them.
+ *     urgency values and the specialty option values stay exactly as the
+ *     consult-flow contract tests already assert them (the specialty picker
+ *     is now a set of visible option tiles inside the card wizard).
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -96,8 +97,9 @@ describe("consultation flow — iOS form layer", () => {
   it("the flow's logic and copy are untouched (labels + raw backend values)", () => {
     expect(consultPage).toContain("Jwenn yon doktè");
     expect(consultPage).toContain('urgencyLevel: urgency,');
-    expect(consultPage).toContain("<SpecialtySelect");
-    // The wrapper class is the ONLY markup change — no native select appears.
+    // Specialties are visible option tiles now (card wizard), not a dropdown.
+    expect(consultPage).toContain('role="radiogroup"');
+    // No native select appears.
     expect(consultPage).not.toMatch(/<select[\s>]/);
   });
 });
