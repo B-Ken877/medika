@@ -171,6 +171,21 @@ const COPY = {
     body: 'Peman an konfime. Konsiltasyon ou kreye — jwenn l nan tablodbò ou.',
     url: '/app/consultations',
   },
+  // Member (issue #151 Phase 1): the agent recorded a manual MonCash
+  // transaction reference. Verification is outstanding — never claim
+  // "confirmed" while verification is in progress.
+  manualPaymentRecorded: {
+    title: 'Medika — Peman',
+    body: 'Referans MonCash ou anrejistre. N ap verifye peman an — konsiltasyon an poko konfime.',
+    url: '/app',
+  },
+  // Member (issue #151 Phase 1): independent verification PASSED — the
+  // booking is being finalized by the agent.
+  manualPaymentVerified: {
+    title: 'Medika — Peman',
+    body: 'Peman MonCash ou verifye. N ap finalize konsiltasyon ou kounye a.',
+    url: '/app/consultations',
+  },
   // Patient: request submitted / waiting.
   consultationSubmitted: {
     title: 'Medika',

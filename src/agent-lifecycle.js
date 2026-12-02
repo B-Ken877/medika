@@ -381,9 +381,127 @@ async function completeSession({ sessionId, agentId, outcome, outcomeNote = '', 
   return updated;
 }
 
+// ─── Handoff (issue #151 §10): atomic transfer of a live session ────────────
+
+/**
+ * Transfer an ACTIVE/WRAP_UP session to another agent, or release it back to
+ * the queue. Atomicity: the agent_id change is a conditional UPDATE on the
+ * session's current state — a losing concurrent transfer affects 0 rows and
+ * is reported as a conflict, never a silent double-owner state. The full
+ * history (events, notes, payment requests) stays on the session; the
+ * previous agent loses ordinary access automatically (assignment checks).
+ *
+ * Modes:
+ *  - toAgentId set  → direct agent-to-agent transfer (target must be a
+ *    provisioned agent, available, and without a live session);
+ *  - toAgentId null → back to the receiving QUEUE (re-enqueued at the tail,
+ *    re-routed by the normal engine; the patient honestly returns to
+ *    waiting).
+ * A reason is ALWAYS required and persisted in the audit trail.
+ */
+async function transferSession({ sessionId, toAgentId = null, reason, hub = null }) {
+  if (!reason || String(reason).trim().length < 3) {
+    const err = new Error('a handoff reason is required');
+    err.code = 'reason_required';
+    throw err;
+  }
+  const session = await ops.sessionById(sessionId);
+  if (!session || !['active', 'wrap_up'].includes(session.status)) {
+    const err = new Error('session not transferable');
+    err.code = 'invalid_state';
+    err.status = session ? session.status : null;
+    throw err;
+  }
+  const previousAgentId = session.agent_id;
+  const note = String(reason).trim().slice(0, 500);
+
+  if (toAgentId) {
+    const { rows } = await require('./db').query(
+      `SELECT id, role, name FROM users WHERE id = $1`, [String(toAgentId)],
+    );
+    const target = rows[0];
+    if (!target || !['agent', 'agent_supervisor'].includes(target.role) || target.id === previousAgentId) {
+      const err = new Error('handoff target is not an eligible agent');
+      err.code = 'invalid_target';
+      throw err;
+    }
+    if (await liveSessionForAgent(target.id)) {
+      const err = new Error('target agent already has a live session');
+      err.code = 'target_busy';
+      throw err;
+    }
+    const presence = await ops.presenceOf(target.id);
+    if (!presence || presence.availability !== 'available') {
+      const err = new Error('target agent is not available');
+      err.code = 'target_unavailable';
+      throw err;
+    }
+    // ATOMIC ownership change — conditional on the state the caller saw.
+    const { rows: updatedRows } = await require('./db').query(
+      `UPDATE agent_sessions SET agent_id = $2, updated_at = now()
+        WHERE id = $1 AND status IN ('active','wrap_up') AND agent_id IS NOT DISTINCT FROM $3
+        RETURNING *`,
+      [sessionId, target.id, previousAgentId],
+    );
+    if (!updatedRows[0]) {
+      const err = new Error('session state changed during handoff');
+      err.code = 'conflict';
+      throw err;
+    }
+    const updated = updatedRows[0];
+    if (previousAgentId) await ops.upsertPresence(previousAgentId, 'available');
+    await ops.upsertPresence(target.id, 'busy');
+    await ops.recordEvent({
+      sessionId, eventType: 'session_transferred', actorId: null,
+      metadata: { from: previousAgentId, to: target.id, reason: note, mode: 'agent' },
+    });
+    if (hub) {
+      if (previousAgentId) hub.publishToUser(previousAgentId, { type: 'agent:session-update', sessionId, transferred: true, toAgentId: target.id });
+      hub.publishToUser(target.id, { type: 'agent:session-active', sessionId });
+      // The patient stays connected — the session simply has a new agent.
+      hub.publishToUser(session.patient_id, { type: 'assist:connected', sessionId, agentId: target.id });
+    }
+    return { ok: true, mode: 'agent', session: updated, toAgentId: target.id };
+  }
+
+  // Back to the receiving queue: release ownership, re-enqueue at the tail,
+  // and let the routing engine offer it honestly.
+  const { rows: releasedRows } = await require('./db').query(
+    `UPDATE agent_sessions SET agent_id = NULL, status = 'waiting', updated_at = now()
+      WHERE id = $1 AND status IN ('active','wrap_up') AND agent_id IS NOT DISTINCT FROM $2
+      RETURNING *`,
+    [sessionId, previousAgentId],
+  );
+  if (!releasedRows[0]) {
+    const err = new Error('session state changed during handoff');
+    err.code = 'conflict';
+    throw err;
+  }
+  if (previousAgentId) await ops.upsertPresence(previousAgentId, 'available');
+  const entry = await ops.queueEntryFor(sessionId);
+  if (entry) {
+    await require('./db').query(
+      `UPDATE agent_queue_entries
+          SET status = 'waiting', assigned_at = NULL,
+              position = (SELECT COALESCE(MAX(position), 0) + 1 FROM agent_queue_entries WHERE status = 'waiting')
+        WHERE id = $1 AND status = 'assigned'`,
+      [entry.id],
+    );
+  }
+  await ops.recordEvent({
+    sessionId, eventType: 'session_transferred', actorId: null,
+    metadata: { from: previousAgentId, to: 'queue', reason: note, mode: 'queue' },
+  });
+  const routed = await routeSession(sessionId, { hub });
+  if (hub) {
+    if (previousAgentId) hub.publishToUser(previousAgentId, { type: 'agent:session-update', sessionId, transferred: true, toAgentId: 'queue' });
+    hub.publishToUser(session.patient_id, { type: 'assist:queued', sessionId, status: 'waiting' });
+  }
+  return { ok: true, mode: 'queue', session: releasedRows[0], routed };
+}
+
 /** Patient cancel while waiting (brief #22). */
-async function cancelByPatient({ patientId, hub = null }) {
-  const session = await ops.liveSessionForPatient(patientId);
+async function cancelByPatient({ patientId, hub = null }) {  const session = await ops.liveSessionForPatient(patientId);
   if (!session || !['waiting', 'offered'].includes(session.status)) {
     return { ok: false, reason: 'not_cancellable' };
   }
@@ -512,5 +630,6 @@ module.exports = {
   requestAssistance, routeSession, acceptOffer, declineOffer, processExpiredOffers, sweepWaiting,
   heartbeat, setAvailability, startShift, endShift, startBreak, endBreak, liveSessionForAgent,
   callStarted, callEnded, completeSession, cancelByPatient, OUTCOMES,
+  transferSession,
   createCallback, claimCallback, recordCallbackResult, processDueCallbacks, processStalePresence,
 };

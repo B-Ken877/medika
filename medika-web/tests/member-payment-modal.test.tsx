@@ -15,6 +15,7 @@ const pending: MemberPaymentRequest = {
   id: "apr_test123",
   sessionId: "sess_1",
   status: "pending",
+  paymentMethod: "member_device",
   amount: 1500,
   currency: "HTG",
   specialty: "Cardiologie",

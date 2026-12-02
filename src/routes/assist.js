@@ -11,16 +11,13 @@
 'use strict';
 
 const express = require('express');
-const { v4: uuidv4 } = require('uuid');
 const { authenticate } = require('../auth');
 const ops = require('../repos/agent-ops');
 const lifecycle = require('../agent-lifecycle');
-const consultLifecycle = require('../consultation-lifecycle');
+const agentBooking = require('../agent-assisted-booking');
 const paymentRequestsRepo = require('../repos/agent-payment-requests');
 const paymentsRepo = require('../repos/payments');
-const consultationsRepo = require('../repos/consultations');
 const usersRepo = require('../repos/users');
-const specialtiesRepo = require('../repos/specialties');
 const notifications = require('../notifications/emit');
 const { simulatedTransactionId, simulatedRetrieveByOrderId } = require('../simulated-payment');
 const { config, simulationAllowed } = require('../config');
@@ -174,6 +171,7 @@ router.get('/assist/payment-requests/current', authenticate, async (req, res, ne
       id: row.id,
       sessionId: row.session_id,
       status: row.status,
+      paymentMethod: row.payment_method || 'member_device',
       amount: row.amount,
       currency: row.currency,
       specialty: row.specialty,
@@ -237,6 +235,12 @@ router.post('/assist/payment-requests/:id/confirm', authenticate, async (req, re
     if (!simulationAllowed(patient)) {
       return res.status(503).json({ error: 'Mòd peman tès la pa aktive sou deploieman sa a' });
     }
+    // A manual external request is NOT payable on a device — it has no
+    // popup, no PIN, and no member-side confirm (issue #151 Phase 1: the
+    // agent records the MonCash reference and a supervisor verifies).
+    if (request.payment_method && request.payment_method !== 'member_device') {
+      return res.status(409).json({ error: 'Demann peman sa a se manyèl — se ajan ak sipèvizè a ki trete l', status: request.status });
+    }
     const paymentRow = await paymentsRepo.findByOrderId(request.order_id);
     if (!paymentRow || paymentRow.patient_id !== req.user.id) {
       return res.status(404).json({ error: 'Peman an pa jwenn' });
@@ -265,148 +269,22 @@ router.post('/assist/payment-requests/:id/confirm', authenticate, async (req, re
       return res.status(409).json({ error: 'Peman an pa konfime', status: paymentRow.status });
     }
 
-    // ── Consultation creation FOR THE MEMBER (mirrors POST /api/consultations:
-    //    same one-active invariant, same payment consumption, same routing) ──
+    // ── Consultation creation FOR THE MEMBER — the shared agent-assisted
+    //    booking contract (one-active invariants, payment consumption,
+    //    routing, notifications). See src/agent-assisted-booking.js. ──
     const session = await ops.sessionById(request.session_id);
-    const description = String((session && session.intake_description) || '').trim();
-    const urgencyLevel = (session && session.urgency_level) || 'Moyenne';
-    const specialty = request.specialty;
-    const id = 'cons_' + uuidv4().substring(0, 8);
-    const price = await specialtiesRepo.priceFor(specialty);
-    if (price && paymentRow.amount < price) {
-      return res.status(409).json({ error: `Montant paye insuffisant (requis: ${price} HTG)` });
-    }
-
-    const existingActive = await consultationsRepo.findActiveForPatient(req.user.id);
-    if (existingActive) {
-      // Payment verified but the member already has a blocking consultation.
-      // The request stays PENDING so the agent can cancel or re-raise it;
-      // the PAID payment is kept for reconciliation — never silently consumed.
-      if (session) {
-        await ops.recordEvent({ sessionId: session.id, eventType: 'payment_conflict', actorId: req.user.id, metadata: { requestId: request.id, existingId: existingActive.id } });
-      }
-      return res.status(409).json({
-        error: 'Ou gen deja yon konsiltasyon aktif. Fini oswa tann li anvan w kreye yon lòt.',
-        existing_id: existingActive.id,
-        existing_status: existingActive.status,
-      });
-    }
-    if (request.doctor_id) {
-      const doctorActive = await consultationsRepo.findActiveForDoctor(request.doctor_id);
-      if (doctorActive) {
-        if (session) {
-          await ops.recordEvent({ sessionId: session.id, eventType: 'payment_conflict', actorId: req.user.id, metadata: { requestId: request.id, existingId: doctorActive.id, scope: 'doctor' } });
-        }
-        return res.status(409).json({
-          error: 'Doktè sa a okipe deja yon konsiltasyon. Chwazi yon lòt doktè oswa eseye pi ta.',
-          existing_id: doctorActive.id,
-        });
-      }
-    }
-
-    let consultation;
-    try {
-      consultation = await consultationsRepo.create({
-        id,
-        patient_id: req.user.id,
-        patient_name: patient.name,
-        patient_age: typeof patient.age === 'number' ? patient.age : (parseInt(patient.age, 10) || null),
-        doctor_id: request.doctor_id || null,
-        description,
-        specialty_needed: specialty,
-        urgency_level: urgencyLevel,
-        ai_summary: '',
-        ai_explanation: '',
-        channel: 'AGENT', // migration 016 column — distinguish agent-assisted bookings
-      });
-    } catch (err) {
-      // The partial unique indexes are the authoritative referee (issue #60):
-      // a concurrent creation won the patient's slot — typed 409, never a 500.
-      if (err && err.code === '23505') {
-        const winner = await consultationsRepo.findActiveForPatient(req.user.id);
-        if (winner) {
-          return res.status(409).json({ error: 'Ou gen deja yon konsiltasyon aktif. Fini oswa tann li anvan w kreye yon lòt.', existing_id: winner.id, existing_status: winner.status });
-        }
-        return res.status(409).json({ error: 'Ou gen deja yon konsiltasyon aktif.' });
-      }
-      throw err;
-    }
-
-    const attached = await paymentsRepo.attachToConsultation(paymentRow.id, id);
-    if (!attached) {
-      // Lost the attach race → the payment already bought another consultation.
-      // Remove the duplicate and replay the winner (issue #40 semantics).
-      await consultationsRepo.adminDelete(id);
-      const winner = await paymentsRepo.findByOrderId(paymentRow.order_id);
-      if (winner && winner.consultation_id) {
-        const existing = await consultationsRepo.findById(winner.consultation_id);
-        if (existing && existing.patient_id === req.user.id) {
-          await paymentRequestsRepo.markPaid(request.id, { consultationId: winner.consultation_id, paidPhone: phoneNumber });
-          return res.json({ success: true, consultationId: winner.consultation_id, replayed: true });
-        }
-      }
-      return res.status(409).json({ error: 'Peman an deja itilize pou yon lòt konsiltasyon' });
-    }
-
-    await paymentRequestsRepo.markPaid(request.id, { consultationId: id, paidPhone: phoneNumber });
-
-    // Link the assistance session — same contract as the patient-driven
-    // link-consultation endpoint — and append the audit trail.
-    if (session) {
-      await ops.updateSession(session.id, {
-        consultation_id: id,
-        chosen_doctor_id: request.doctor_id || session.chosen_doctor_id,
-        specialty,
-      });
-      await ops.recordEvent({ sessionId: session.id, eventType: 'consultation_linked', actorId: req.user.id, metadata: { consultationId: id, specialty, viaPaymentRequest: request.id } });
-    }
-
-    // Same post-commit routing contract as the manual path (issue #79): a
-    // routing failure must NEVER turn the persisted booking into a 500.
-    let routed;
-    try {
-      routed = await consultLifecycle.routeNewConsultation(consultation, { patientChoiceDoctorId: request.doctor_id || null });
-    } catch (routingErr) {
-      console.error('[assist] payment-request routing failed:', id, routingErr.code || routingErr.constructor?.name);
-      try {
-        routed = await consultLifecycle.parkInWaiting(id);
-      } catch (parkErr) {
-        console.error('[assist] payment-request waiting fallback failed:', id, parkErr.code || parkErr.constructor?.name);
-        routed = { consultation, waiting: true, events: [] };
-      }
-    }
-
-    const hubInst = hub(req);
-    if (hubInst) {
-      const newNotif = { type: 'consultation:new', id, patientName: patient.name, description, specialtyNeeded: specialty, urgencyLevel };
-      hubInst.publishToUser(req.user.id, newNotif);
-      hubInst.publishToUser(req.user.id, { type: 'payment:confirmed', requestId: request.id, consultationId: id });
-      if (routed.offeredTo) hubInst.publishToUser(routed.offeredTo.id, newNotif);
-      if (session && session.agent_id) {
-        hubInst.publishToUser(session.agent_id, { type: 'agent:session-update', sessionId: session.id, consultationId: id, paymentRequestId: request.id, paid: true });
-      }
-    }
-    notifications.emit({
-      userId: req.user.id,
-      eventType: 'payment:confirmed',
-      idempotencyKey: `payment-request:${request.id}:confirmed`,
-      ...notifications.COPY.paymentConfirmed,
+    const booking = await agentBooking.finalizeBookingFromPaymentRequest({
+      request: (await paymentRequestsRepo.byId(request.id)) || request,
+      session,
+      paymentRow: await paymentsRepo.findByOrderId(request.order_id),
+      patient,
+      actorId: req.user.id,
+      hub: hub(req),
     });
-    notifications.emit({
-      userId: req.user.id,
-      eventType: 'consultation:submitted',
-      idempotencyKey: `consultation:${id}:submitted`,
-      ...notifications.COPY.consultationSubmitted,
-    });
-    if (routed.offeredTo) {
-      notifications.emit({
-        userId: routed.offeredTo.id,
-        eventType: 'consultation:offer',
-        idempotencyKey: `consultation:${id}:offer:${routed.offeredTo.id}`,
-        ...notifications.COPY.consultationOffer,
-      });
+    if (!booking.ok) {
+      return res.status(booking.status).json(booking.body);
     }
-    return res.status(201).json({ success: true, consultationId: id, transactionId: simulatedTransactionId(paymentRow.order_id) });
+    return res.status(201).json({ success: true, consultationId: booking.consultationId, transactionId: simulatedTransactionId(paymentRow.order_id), replayed: booking.replayed || undefined });
   } catch (err) { next(err); }
 });
 

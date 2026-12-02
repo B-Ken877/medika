@@ -761,8 +761,8 @@ export interface AgentSessionDetail {
   calls: { id: string; channel: string; state: string; startedAt: string; endedAt: string | null; failureReason: string }[];
 }
 
-/** Agent-raised payment request (the member pays on their device while the
- *  call keeps running — migration 017). */
+/** Agent-raised payment request (migration 017 popup + migration 018 manual
+ *  external MonCash — issue #151 Phase 1). */
 export interface AgentPaymentRequestView {
   id: string;
   sessionId: string;
@@ -771,18 +771,27 @@ export interface AgentPaymentRequestView {
   specialty: string;
   amount: number;
   currency: string;
-  status: "pending" | "paid" | "failed" | "expired" | "cancelled";
+  status: "pending" | "pending_external" | "pending_verification" | "verified" | "paid" | "failed" | "expired" | "cancelled" | "needs_review";
+  paymentMethod: "member_device" | "manual_external";
+  transactionRef: string | null;
+  transactionRefEnteredAt?: string | null;
+  verifiedAt?: string | null;
+  verificationMethod?: string | null;
+  reviewReason?: string | null;
   consultationId: string | null;
   createdAt?: string;
   paidAt?: string | null;
-  expiresAt?: string;
+  expiresAt?: string | null;
 }
 
-/** The member-side view of the payment popup (no operational internals). */
+/** The member-side view of a payment request (no operational internals).
+ *  Manual external MonCash states (issue #151 §11) tell the member the
+ *  payment is being verified and the consultation is NOT confirmed yet. */
 export interface MemberPaymentRequest {
   id: string;
   sessionId: string;
-  status: "pending" | "paid" | "failed" | "expired" | "cancelled";
+  status: "pending" | "pending_external" | "pending_verification" | "verified" | "paid" | "failed" | "expired" | "cancelled" | "needs_review";
+  paymentMethod: "member_device" | "manual_external";
   amount: number;
   currency: string;
   specialty: string;
@@ -938,6 +947,13 @@ export function agentOpsReports(token: string, signal?: AbortSignal) {
   );
 }
 
+/** Supervisor-only roster (issue #151 §10): handoff reassignment targets. */
+export function agentOpsAgents(token: string, signal?: AbortSignal) {
+  return apiFetch<{ agentId: string; name: string; username: string; email: string | null; phone: string | null; employeeRef: string | null; status: string; supervisorName: string | null; createdAt: string }[]>(
+    "/api/agent/ops/agents", { token, signal },
+  );
+}
+
 // ─── Agent-initiated payment requests (migration 017, owner brief) ───────────
 
 /** Save THE MEMBER'S OWN REQUEST FORM, filled by the agent on their behalf
@@ -952,11 +968,74 @@ export function agentSessionIntake(token: string, sessionId: string, input: { re
 }
 
 /** "Submit Payment" — push the simulated MonCash-style payment request to
- *  the member's device. The call stays open; success means pending only. */
-export function agentCreatePaymentRequest(token: string, sessionId: string) {
+ *  the member's device (method "member_device", default), or open a MANUAL
+ *  external MonCash request (method "manual_external", issue #151 Phase 1:
+ *  the agent initiates the transaction offline from an approved device and
+ *  records the reference afterwards — no popup, no PIN). Success means
+ *  pending only — never a confirmed booking. */
+export function agentCreatePaymentRequest(token: string, sessionId: string, method: "member_device" | "manual_external" = "member_device") {
   return apiFetch<AgentPaymentRequestView>(
-    `/api/agent/sessions/${encodeURIComponent(sessionId)}/payment-request`, { method: "POST", body: {}, token },
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/payment-request`, { method: "POST", body: { method }, token },
   );
+}
+
+/** Phase 1 manual MonCash — the agent records the transaction/reference ID
+ *  after independently checking the approved receiving account. NEVER a PIN,
+ *  OTP or credential: the member enters those only on their own phone. */
+export function agentRecordManualTransaction(token: string, sessionId: string, input: { transactionRef: string; paidPhone?: string }) {
+  return apiFetch<{ status: string; requestId: string; transactionRef: string }>(
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/payment-request/manual/record`, { method: "POST", body: input, token },
+  );
+}
+
+/** Phase 1 manual MonCash — INDEPENDENT supervisor verification (four-eyes:
+ *  never the agent who recorded the reference). Moves the request to
+ *  "verified"; the booking is still a separate, explicit step. */
+export function agentVerifyManualTransaction(token: string, sessionId: string, input: { verificationMethod: string; note?: string }) {
+  return apiFetch<{ status: string; verificationMethod: string }>(
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/payment-request/manual/verify`, { method: "POST", body: input, token },
+  );
+}
+
+/** Phase 1 manual MonCash — finalize the booking (only for VERIFIED
+ *  requests; idempotent replays return the same consultation). */
+export function agentFinalizeManualBooking(token: string, sessionId: string) {
+  return apiFetch<{ success: boolean; consultationId: string; replayed?: boolean }>(
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/payment-request/manual/finalize`, { method: "POST", token },
+  );
+}
+
+/** Handoff (issue #151 §10): transfer a live session to a specific agent or
+ *  release it back to the receiving queue — reason required, atomic. */
+export function agentHandoffSession(token: string, sessionId: string, input: { reason: string; toAgentId?: string }) {
+  return apiFetch<{ sessionId: string; mode: "agent" | "queue"; status: string; toAgentId: string | null; routed: boolean }>(
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/handoff`, { method: "POST", body: input, token },
+  );
+}
+
+/** Supervisor payment review worklist (issue #151 §8): parked needs_review
+ *  disputes + recorded references awaiting independent verification. */
+export function agentOpsReview(token: string, signal?: AbortSignal) {
+  return apiFetch<{ needsReview: OpsReviewRow[]; pendingVerification: OpsReviewRow[] }>(
+    "/api/agent/ops/review", { token, signal },
+  );
+}
+
+export interface OpsReviewRow {
+  requestId: string;
+  sessionId: string;
+  sessionStatus: string;
+  patientName: string;
+  agentName: string | null;
+  specialty: string;
+  amount: number;
+  currency: string;
+  status: string;
+  paymentMethod: string;
+  transactionRef: string | null;
+  reviewReason: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export function agentCancelPaymentRequest(token: string, sessionId: string) {

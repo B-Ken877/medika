@@ -122,8 +122,11 @@ describe("agent console — review card, then Submit Payment Request as the LAST
     expect(sessionPage).toContain("Pa finis apèl la pandan pwosesis sa a");
     expect(sessionPage).toContain("Anile demann an");
     expect(sessionPage).toMatch(/agentCancelPaymentRequest\(token!, sessionId!\)/);
-    // 5s poll while pending (safety net under the WS events).
-    expect(sessionPage).toMatch(/payReq\?\.status !== "pending"[\s\S]{0,140}5000/);
+    // 5s poll while the payment is money-in-flight — BOTH the member-device
+    // popup ("pending") and the manual external MonCash states (issue #151:
+    // pending_external / pending_verification / verified). Safety net under
+    // the WS events.
+    expect(sessionPage).toMatch(/"pending", "pending_external", "pending_verification", "verified"\]\.includes\(payReq\.status\)[\s\S]{0,180}5000/);
   });
 
   it("on paid: the consultation exists and the member is not redirected", () => {
