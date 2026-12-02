@@ -3,7 +3,10 @@
 /**
  * New consultation flow — web port of SymptomIntakeScreen.kt + PaymentActivity.kt.
  *
- * Step 1: describe symptoms + pick a specialty (prices from /api/specialties/prices)
+ * Step 1: describe symptoms + pick a specialty (prices from /api/specialties/prices).
+ *   The manual intake is a CARD WIZARD — one question per card, a friendly
+ *   prompt, big tappable options, explicit Swivan/Retounen navigation:
+ *   symptoms → urgency → specialty. Raw backend values are unchanged.
  * Step 2: choose a doctor from the filtered list (GET /api/doctors?specialty=)
  * Step 3: payment — real mode: MonCash (create → gateway tab → verify), same
  *   protocol as Android. Simulated mode (server-discovered via
@@ -26,6 +29,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   Banknote,
+  Check,
   CheckCircle2,
   ChevronRight,
   CreditCard,
@@ -45,9 +49,22 @@ import { specialtyLabel, urgencyLabel } from "@/lib/labels";
 import { Avatar, ErrorAlert, Spinner } from "@/components/ui/primitives";
 import { VerifiedBadge } from "@/components/ui/VerifiedBadge";
 import { saveConsultDraft, readConsultDraft, clearConsultDraft } from "@/lib/consult-draft";
-import { SpecialtySelect, type SpecialtyOption } from "@/components/ui/SpecialtySelect";
+import type { SpecialtyOption } from "@/components/ui/SpecialtySelect";
+import "./intake-wizard.css";
 
 type Step = "intake" | "doctors" | "payment" | "creating";
+
+/** Intake wizard cards, in order — ONE question per card. */
+const INTAKE_CARDS = ["symptoms", "urgency", "specialty"] as const;
+
+/** Friendly one-line meaning of each urgency level (display only — the raw
+ *  keys are the exact values the backend stores and must never change). */
+const URGENCY_HINTS: Record<string, string> = {
+  Faible: "Sa pa ijan. Mwen ka tann.",
+  Moyenne: "Mwen ta renmen wè yon doktè jodi a.",
+  Haute: "Sa ap fè m soufri anpil. Mwen bezwen èd byento.",
+  Critique: "Sitiyasyon an grav. Mwen bezwen èd touswit.",
+};
 
 function ConsultFlow() {
   const { token, user } = useAuth();
@@ -74,6 +91,15 @@ function ConsultFlow() {
    * conflict response (authoritative race loser). When set, the booking
    * wizard is replaced by a guard panel linking back to it. */
   const [activeConsultation, setActiveConsultation] = useState<Consultation | null>(null);
+
+  /** Intake wizard: index into INTAKE_CARDS (one question per card). */
+  const [intakeStep, setIntakeStep] = useState(0);
+  const intakeHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const intakeFirstRenderRef = useRef(true);
+  /** Specialty prices drive the specialty card; tracked separately from the
+   *  list so a slow/failed 4G request shows a retry instead of an empty card. */
+  const [pricesStatus, setPricesStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [pricesRetry, setPricesRetry] = useState(0);
 
   // Payment state
   const [payState, setPayState] = useState<"idle" | "creating" | "gateway" | "verifying" | "done" | "error">("idle");
@@ -109,11 +135,31 @@ function ConsultFlow() {
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
+    setPricesStatus("loading");
     getSpecialtyPrices(token, controller.signal)
-      .then((list) => setPrices(Array.isArray(list) ? list : []))
-      .catch(() => setPrices([]));
+      .then((list) => {
+        if (controller.signal.aborted) return;
+        const loaded = Array.isArray(list) ? list : [];
+        setPrices(loaded);
+        setPricesStatus(loaded.length > 0 ? "ready" : "error");
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setPrices([]);
+        setPricesStatus("error");
+      });
     return () => controller.abort();
-  }, [token]);
+  }, [token, pricesRetry]);
+
+  // Wizard a11y: when the patient moves to another card, focus its heading so
+  // screen readers announce the new question (skipped on the first render).
+  useEffect(() => {
+    if (intakeFirstRenderRef.current) {
+      intakeFirstRenderRef.current = false;
+      return;
+    }
+    if (step === "intake") intakeHeadingRef.current?.focus();
+  }, [intakeStep, step]);
 
   // Issue #60 booking guard: detect an existing blocking consultation up
   // front so the patient is never walked through payment for a request the
@@ -240,13 +286,31 @@ function ConsultFlow() {
     }
   };
 
-  const onIntakeSubmit = (e: FormEvent) => {
-    e.preventDefault();
+  /** Wizard navigation: Swivan validates the CURRENT card only; the final
+   *  card hands over to onIntakeSubmit (which re-validates everything). */
+  const goNextIntake = () => {
+    if (intakeStep === 0 && !symptoms.trim()) {
+      setError(new ApiError("validation", 0, "Tanpri, di nou sa w ap senti anvan w kontinye."));
+      return;
+    }
+    setError(null);
+    setIntakeStep((s) => Math.min(s + 1, INTAKE_CARDS.length - 1));
+  };
+
+  const goBackIntake = () => {
+    setError(null);
+    setIntakeStep((s) => Math.max(s - 1, 0));
+  };
+
+  const onIntakeSubmit = (e?: FormEvent) => {
+    e?.preventDefault();
     if (!symptoms.trim()) {
+      setIntakeStep(0);
       setError(new ApiError("validation", 0, "Tanpri, di nou sa w ap senti anvan w kontinye."));
       return;
     }
     if (!specialty) {
+      setIntakeStep(INTAKE_CARDS.length - 1);
       setError(new ApiError("validation", 0, "Tanpri, chwazi yon espesyalite medikal."));
       return;
     }
@@ -517,6 +581,11 @@ function ConsultFlow() {
   }
 
   if (step === "intake") {
+    const lastCard = intakeStep === INTAKE_CARDS.length - 1;
+    // A doctor picked from the directory (and still matching the specialty)
+    // takes the final button straight to the review step; otherwise it opens
+    // the filtered doctor list. Same rule onIntakeSubmit applies.
+    const goesToReview = Boolean(selectedDoctor && selectedDoctor.specialty === specialty);
     return (
       <div className="stack consult-intake cf" style={{ maxWidth: 640, margin: "0 auto" }}>
         <Link href="/app" className="btn btn-ghost btn-sm" style={{ alignSelf: "flex-start" }}>
@@ -524,20 +593,42 @@ function ConsultFlow() {
         </Link>
         <div>
           <h1 className="page-title">Jwenn yon doktè</h1>
-          <p className="muted small">Di nou sa w ap santi epi chwazi kalite swen ou bezwen an.</p>
+          <p className="muted small">
+            Etap {intakeStep + 1} sou {INTAKE_CARDS.length}
+          </p>
+        </div>
+
+        <div
+          className="iw-progress"
+          role="progressbar"
+          aria-label="Pwogrè demann lan"
+          aria-valuemin={1}
+          aria-valuemax={INTAKE_CARDS.length}
+          aria-valuenow={intakeStep + 1}
+          aria-valuetext={`Etap ${intakeStep + 1} sou ${INTAKE_CARDS.length}`}
+        >
+          {INTAKE_CARDS.map((card, i) => (
+            <span
+              key={card}
+              className="iw-progress-seg"
+              data-state={i < intakeStep ? "done" : i === intakeStep ? "current" : "todo"}
+            />
+          ))}
         </div>
 
         {/* Brief #6 — the human entry point: a real Medika agent can guide the
             patient through specialty, doctor choice and MonCash payment. */}
-        <div className="alert alert-info" role="note">
-          <span>
-            Ou pa konnen ki doktè w bezwen?{" "}
-            <Link href="/app/assist" className="nowrap">
-              Pale ak yon ajan Medika
-            </Link>{" "}
-            — yon vrè moun ap gide w etap pa etap.
-          </span>
-        </div>
+        {intakeStep === 0 && (
+          <div className="alert alert-info" role="note">
+            <span>
+              Ou pa konnen ki doktè w bezwen?{" "}
+              <Link href="/app/assist" className="nowrap">
+                Pale ak yon ajan Medika
+              </Link>{" "}
+              — yon vrè moun ap gide w etap pa etap.
+            </span>
+          </div>
+        )}
 
         <ErrorAlert error={error} />
 
@@ -553,79 +644,184 @@ function ConsultFlow() {
           </div>
         )}
 
-        <form onSubmit={onIntakeSubmit} className="card">
-          {/* Doctor chosen from the directory — kept selected through intake */}
-          {selectedDoctor && (
-            <div className="card doctor-card" style={{ marginBottom: 16, boxShadow: "none" }}>
-              <Avatar
-                name={selectedDoctor.name}
-                src={selectedDoctor.avatar_url}
-                size="lg"
-                alt={`Foto pwofil ${selectedDoctor.name}`}
-              />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="doctor-name">{selectedDoctor.name}</div>
-                <div className="doctor-specialty">{specialtyLabel(selectedDoctor.specialty)}</div>
-                <div className="doctor-meta">{selectedDoctor.hospital ?? ""}</div>
-                {priceOf(selectedDoctor.specialty ?? "") != null && (
-                  <div className="doctor-meta" style={{ fontWeight: 700, color: "var(--green-700)" }}>
-                    {formatCurrency(priceOf(selectedDoctor.specialty ?? ""))}
-                  </div>
-                )}
-              </div>
+        {/* Doctor chosen from the directory — kept selected through intake */}
+        {selectedDoctor && (
+          <div className="card doctor-card" style={{ boxShadow: "none" }}>
+            <Avatar
+              name={selectedDoctor.name}
+              src={selectedDoctor.avatar_url}
+              size="lg"
+              alt={`Foto pwofil ${selectedDoctor.name}`}
+            />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="doctor-name">{selectedDoctor.name}</div>
+              <div className="doctor-specialty">{specialtyLabel(selectedDoctor.specialty)}</div>
+              <div className="doctor-meta">{selectedDoctor.hospital ?? ""}</div>
+              {priceOf(selectedDoctor.specialty ?? "") != null && (
+                <div className="doctor-meta" style={{ fontWeight: 700, color: "var(--green-700)" }}>
+                  {formatCurrency(priceOf(selectedDoctor.specialty ?? ""))}
+                </div>
+              )}
             </div>
+          </div>
+        )}
+
+        {/* ONE question per card. The key remounts the card on every step so
+            the entrance animation replays (suppressed under reduced motion). */}
+        <div className="card iw-card" key={INTAKE_CARDS[intakeStep]}>
+          {intakeStep === 0 && (
+            <>
+              <h2 className="iw-title" id="iw-title-symptoms" tabIndex={-1} ref={intakeHeadingRef}>
+                Kisa w ap santi?
+              </h2>
+              <p className="muted iw-lead">
+                Pa pè, pran tan w. Di nou sa k ap deranje w ak depi kilè sa kòmanse.
+              </p>
+              <div className="field">
+                <textarea
+                  id="symptoms"
+                  aria-labelledby="iw-title-symptoms"
+                  className="textarea"
+                  value={symptoms}
+                  onChange={(e) => setSymptoms(e.target.value)}
+                  placeholder="Eksplike sa w ap santi, depi kilè sa kòmanse, ak nenpòt lòt detay ki enpòtan..."
+                  maxLength={2000}
+                />
+                <p className="field-hint">Bay detay: enfòmasyon sa yo ap ede doktè a ede w pi byen.</p>
+              </div>
+            </>
           )}
 
-          <div className="field">
-            <label htmlFor="symptoms">Sa w ap santi</label>
-            <textarea
-              id="symptoms"
-              className="textarea"
-              value={symptoms}
-              onChange={(e) => setSymptoms(e.target.value)}
-              placeholder="Eksplike sa w ap santi, depi kilè sa kòmanse, ak nenpòt lòt detay ki enpòtan..."
-              maxLength={2000}
-              required
-            />
-            <p className="field-hint">Bay detay: enfòmasyon sa yo ap ede doktè a ede w pi byen.</p>
-          </div>
+          {intakeStep === 1 && (
+            <>
+              <h2 className="iw-title" id="iw-title-urgency" tabIndex={-1} ref={intakeHeadingRef}>
+                Ki jan sitiyasyon an ijan?
+              </h2>
+              <p className="muted iw-lead">Chwazi sa ki pi koresponn ak sa w ap viv la.</p>
+              <div className="iw-options" role="radiogroup" aria-labelledby="iw-title-urgency">
+                {URGENCY_LEVELS.map((u) => {
+                  const selected = urgency === u;
+                  return (
+                    <button
+                      key={u}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`iw-option iw-urgency iw-urgency-${u.toLowerCase()}${selected ? " iw-option-selected" : ""}`}
+                      onClick={() => setUrgency(u)}
+                    >
+                      <span className="iw-option-row">
+                        <span className="iw-dot" aria-hidden />
+                        <span className="iw-option-title">{urgencyLabel(u)}</span>
+                      </span>
+                      <span className="iw-option-meta">{URGENCY_HINTS[u]}</span>
+                      {selected && <Check size={16} className="iw-option-check" aria-hidden />}
+                    </button>
+                  );
+                })}
+              </div>
+              {urgency === "Critique" && (
+                <div className="alert alert-warning iw-note" role="note">
+                  <span>
+                    Si lavi w an danje, ale nan lopital ki pi pre w la touswit — yon konsiltasyon
+                    anliy pa ranplase swen ijans.
+                  </span>
+                </div>
+              )}
+            </>
+          )}
 
-          <div className="field">
-            <label id="urgency-label">Ki jan sitiyasyon an ijan?</label>
-            <div className="tabs" role="group" aria-labelledby="urgency-label">
-              {URGENCY_LEVELS.map((u) => (
-                <button
-                  key={u}
-                  type="button"
-                  className={urgency === u ? "active" : ""}
-                  onClick={() => setUrgency(u)}
-                  aria-pressed={urgency === u}
+          {intakeStep === 2 && (
+            <>
+              <h2 className="iw-title" id="iw-title-specialty" tabIndex={-1} ref={intakeHeadingRef}>
+                Ki kalite doktè w bezwen?
+              </h2>
+              <p className="muted iw-lead">Chwazi yon espesyalite. Si w pa sèten, chwazi Medsin Jeneral.</p>
+
+              {pricesStatus === "loading" && <Spinner label="N ap chaje espesyalite yo..." />}
+
+              {pricesStatus === "error" && (
+                <div className="stack">
+                  <div className="alert alert-warning" role="alert">
+                    Nou pa t kapab chaje espesyalite yo. Verifye koneksyon w epi eseye ankò.
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setPricesRetry((n) => n + 1)}
+                  >
+                    Eseye ankò
+                  </button>
+                </div>
+              )}
+
+              {pricesStatus === "ready" && (
+                <div
+                  className="iw-options iw-options-grid"
+                  role="radiogroup"
+                  aria-labelledby="iw-title-specialty"
                 >
-                  {urgencyLabel(u)}
-                </button>
-              ))}
-            </div>
-          </div>
+                  {specialtyOptions.map((o) => {
+                    const selected = specialty === o.value;
+                    return (
+                      <button
+                        key={o.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={`iw-option${selected ? " iw-option-selected" : ""}`}
+                        onClick={() => onSpecialtyChange(o.value)}
+                      >
+                        <span className="iw-option-title">{o.label}</span>
+                        {o.priceLabel && <span className="iw-option-meta">{o.priceLabel}</span>}
+                        {selected && <Check size={16} className="iw-option-check" aria-hidden />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-          <div className="field">
-            <label htmlFor="specialty">Espesyalite medikal</label>
-            <SpecialtySelect
-              id="specialty"
-              options={specialtyOptions}
-              value={specialty}
-              onChange={onSpecialtyChange}
-              loading={prices.length === 0}
-              ariaLabel="Espesyalite medikal"
-            />
-            {selectedDoctor && selectedDoctor.specialty === specialty && (
-              <p className="field-hint">Espesyalite sa a se pou doktè ou chwazi a.</p>
+              {selectedDoctor && selectedDoctor.specialty === specialty && (
+                <p className="field-hint">Espesyalite sa a se pou doktè ou chwazi a.</p>
+              )}
+            </>
+          )}
+
+          <div className="iw-nav">
+            {intakeStep > 0 && (
+              <button type="button" className="btn btn-ghost btn-lg" onClick={goBackIntake}>
+                <ArrowLeft size={16} aria-hidden /> Retounen
+              </button>
+            )}
+            {lastCard ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-lg iw-next"
+                disabled={!specialty || pricesStatus !== "ready"}
+                onClick={() => onIntakeSubmit()}
+              >
+                {goesToReview ? (
+                  <>
+                    Kontinye <ChevronRight size={16} aria-hidden />
+                  </>
+                ) : (
+                  <>
+                    <Search size={16} aria-hidden /> Wè doktè yo
+                  </>
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary btn-lg iw-next"
+                disabled={intakeStep === 0 && !symptoms.trim()}
+                onClick={goNextIntake}
+              >
+                Swivan <ChevronRight size={16} aria-hidden />
+              </button>
             )}
           </div>
-
-          <button className="btn btn-primary btn-block btn-lg mt-2" type="submit">
-            <Search size={16} aria-hidden /> Kontinye
-          </button>
-        </form>
+        </div>
       </div>
     );
   }
