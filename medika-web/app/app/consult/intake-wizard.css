@@ -1,0 +1,174 @@
+/* ─────────────────────────────────────────────────────────────────────────
+   Consultation intake wizard — ONE question per card (manual intake).
+
+   symptoms → urgency → specialty, with big tappable options and explicit
+   Swivan / Retounen navigation. Everything is scoped under `.app-shell .cf`
+   so it can only ever affect the consultation flow, and it is built from the
+   existing mint / green tokens (no new palette). Mobile-first: single column
+   cards, 56px+ touch targets, CSS-only motion (no JS animation library, so
+   nothing extra to download on 4G). Motion is suppressed for users who ask
+   for reduced motion.
+   ───────────────────────────────────────────────────────────────────────── */
+
+/* Progress: three segments, one per card. */
+.app-shell .cf .iw-progress {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+}
+.app-shell .cf .iw-progress-seg {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(13, 58, 50, 0.12);
+  transition: background 0.25s ease;
+}
+.app-shell .cf .iw-progress-seg[data-state="done"] {
+  background: var(--green-600, #16a34a);
+}
+.app-shell .cf .iw-progress-seg[data-state="current"] {
+  background: var(--green-500, #22c55e);
+}
+
+/* The card itself — remounted per step (key), so the entrance replays. */
+.app-shell .cf .iw-card {
+  animation: iw-card-in 0.24s ease both;
+}
+@keyframes iw-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.app-shell .cf .iw-title {
+  margin: 0 0 6px;
+  font-size: 1.35rem;
+  line-height: 1.25;
+  font-weight: 700;
+  outline: none; /* focus is moved here programmatically for screen readers */
+}
+.app-shell .cf .iw-lead {
+  margin: 0 0 18px;
+  line-height: 1.45;
+}
+.app-shell .cf .iw-card .textarea {
+  min-height: 150px;
+}
+
+/* Options: urgency = one column, specialty = two-column grid. */
+.app-shell .cf .iw-options {
+  display: grid;
+  gap: 10px;
+}
+.app-shell .cf .iw-options-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.app-shell .cf .iw-option {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  min-height: 58px;
+  padding: 14px 40px 14px 14px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1.5px solid rgba(13, 58, 50, 0.14);
+  border-radius: 14px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.app-shell .cf .iw-option:active {
+  transform: scale(0.98);
+}
+.app-shell .cf .iw-option:focus-visible {
+  outline: 2px solid var(--green-500, #22c55e);
+  outline-offset: 2px;
+}
+.app-shell .cf .iw-option[aria-checked="true"] {
+  border-color: var(--green-600, #16a34a);
+  background: var(--pt-glass, rgba(240, 253, 244, 0.92));
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+}
+.app-shell .cf .iw-option-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.app-shell .cf .iw-option-title {
+  font-weight: 650;
+  line-height: 1.25;
+}
+.app-shell .cf .iw-option-meta {
+  font-size: 0.84rem;
+  line-height: 1.35;
+  opacity: 0.72;
+}
+.app-shell .cf .iw-option-check {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  color: var(--green-600, #16a34a);
+}
+
+/* Urgency severity dot (display-only cue; the label always carries the meaning). */
+.app-shell .cf .iw-dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--green-500, #22c55e);
+}
+.app-shell .cf .iw-urgency-moyenne .iw-dot {
+  background: #f5b301;
+}
+.app-shell .cf .iw-urgency-haute .iw-dot {
+  background: #f97316;
+}
+.app-shell .cf .iw-urgency-critique .iw-dot {
+  background: #dc2626;
+}
+
+.app-shell .cf .iw-note {
+  margin-top: 14px;
+}
+
+/* Navigation row: Retounen (optional) + a full-width Swivan. */
+.app-shell .cf .iw-nav {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+.app-shell .cf .iw-next {
+  flex: 1;
+}
+
+/* Very narrow phones: specialty tiles drop to one column. */
+@media (max-width: 340px) {
+  .app-shell .cf .iw-options-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell .cf .iw-card {
+    animation: none;
+  }
+  .app-shell .cf .iw-option,
+  .app-shell .cf .iw-progress-seg {
+    transition: none;
+  }
+}
