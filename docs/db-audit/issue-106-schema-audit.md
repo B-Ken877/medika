@@ -122,3 +122,44 @@ The agent has no Vercel/Neon access and must never handle or reveal credentials.
 ## 11. Local-validation note
 
 The agent sandbox has no local PostgreSQL and installing one is not possible in this environment; the Neon-branch rehearsal (§10.1) is strictly stronger than a local test database because it rehearses against real production data shape. This satisfies the issue's "local/test-database validation" lane as soon as the branch exists.
+
+---
+
+## 12. Addendum (2026-12-02): the code lane moved — `auto-migrate` landed on `main`
+
+Sections §3 and §11 above were written at commit `8b2030e`. Since then, `main` has changed in ways that materially affect this incident:
+
+1. **`src/auto-migrate.js` + `db/migrations-bundle.js` now exist** (added with the agent-operations work, PRs #142–#149). Every API cold start — including production — applies all migrations absent from `schema_migrations`, each in its own transaction under `pg_advisory_xact_lock(813622010)`, re-checked under the lock, fail-open (the gate opens even on failure, with a precise log line), `AUTO_MIGRATE=0` opt-out. `create-app.js` gates every request on it. **The §3 conclusion "migrations reach production exclusively via manual `npm run migrate`" is therefore obsolete.** Unless production has not redeployed since this landed, the next cold start IS the repair: the observed out-of-order history (001, 002, 003, 006 recorded) is handled by design — pending files apply in filename order, recorded ids are skipped, and the audit's dependency map (§5) shows no out-of-order hazard in that direction (004/005 are independent of the recorded 006).
+2. **Migrations 014–018 are new since the audit** and are part of the pending set production will receive:
+
+| # | File | Content | Additive? | Data-mutating? | Notes |
+|---|---|---|---|---|---|
+| 014 | medika_flow_simulation | simulation pharmacy + courier seed, delivery budget column | yes | **YES — seeds `PHARMA_SIM_DEMO` pharmacy row + `USER_SIM_LIVREUR` user** (simulation infrastructure, `ON CONFLICT DO NOTHING`) | test/dev-facing, harmless to keep |
+| 015 | agent_operations | agent contact-center schema: profiles, shifts, presence, sessions, queue, assignments, callbacks, events/notes (audit trail) | yes | no | new feature area (PRs #142–#149) |
+| 016 | consultation_channel | `consultations.channel TEXT DEFAULT 'SELF'` | yes | no | no CHECK constraint (documented values only) |
+| 017 | agent_payment_requests | member-device payment requests + agent-captured intake columns | yes | no | partial unique referees |
+| 018 | agent_manual_moncash | Phase 1 manual external MonCash (issue #151): `payment_method`, `transaction_ref` (+ unique partial index), four-eyes verification columns (DB CHECK), statuses `pending_external/pending_verification/verified/needs_review`, `expires_at` DROP NOT NULL | yes | no | widens `uq_agent_payment_pending` to all money-in-flight statuses |
+
+3. **The test suite now covers the healing path** (`tests/auto-migrate.test.js` boots the real `server.js` against fresh databases; `tests/migrations-bundle.test.js` guards bundle drift).
+
+**What this changes in the incident posture:** the repair may already have effectively happened (or will happen automatically at the next production cold start). That does NOT close the issue — §9's owner items remain mandatory (identity confirmation of the exact Neon project behind Vercel production, history timestamps, runtime-log confirmation that the E1–E5 errors stopped) — but it changes the risk question from "how do we apply the repair" to "has the repair already self-applied, and did it succeed".
+
+## 13. Rehearsal evidence (2026-12-02, no production access used)
+
+`scripts/rehearse-production-migration-state.js` reproduces the observed production state on a throwaway embedded PostgreSQL (schema_migrations = exactly {001, 002, 003, 006}) and rehearses BOTH repair lanes. Actual run result — **all checks passed**:
+
+- **Lane A — manual runner** (`scripts/migrate.js`, the audit's §10 mechanism): applied `004, 005, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018` in filename order, skipping the recorded four; final history == all 18 files; specialties seeded; no admin seeded.
+- **Lane B — auto-migrate cold start** (`server.js` boot): healthy; applied exactly the 14 pending migrations; same final history.
+- **E1–E5 objects all present after repair** (`notifications`, `delivery_zones`, `consultations.offer_deadline`/`reroute_after`, `prescription_documents`, `medication_orders`, `medication_payments`, plus `agent_payment_requests` and the 018 columns).
+- **§8 constraint-name pre-flight PASSES**: `consultations_status_check`, `users_role_check`, `medication_orders_status_check`, `medication_order_events_event_type_check`, `medication_payments_status_check`, `agent_payment_requests_status_check`, `agent_payment_requests_four_eyes_check`, `agent_payment_requests_verification_method_check` all exist under exactly those names after the chain applies — the `DROP … IF EXISTS` + re-`ADD` pairs behave correctly on any database built by this chain.
+- 008's `reconcile_duplicate_active_consultations()` present. Public table count after repair: 43.
+
+Residual uncertainty (unchanged from §6/§9): the rehearsal proves the chain heals a database that matches the REPORTED production state; it cannot prove the live database matches that report. Q1 (identity), Q3 (history timestamps), Q4 (live constraint names) and the post-repair Vercel log check therefore remain the closing evidence for §14/Definition of done.
+
+## 14. Revised action plan
+
+1. **Owner confirms identity** (§9 Q1) and runs Q3–Q5 read-only queries (or grants a Neon branch) — non-secret results posted here.
+2. If production has already cold-started since the auto-migrate change: check Vercel logs for `[auto-migrate] applied …` / `[auto-migrate] FAILED …` lines. Any `FAILED` line names the migration + error code — do NOT retry blindly; post it here.
+3. If production has NOT yet self-healed: no manual action is strictly required — the next deploy applies the same sequence rehearsed in §13. If manual control is preferred (owner's call, per the §2 approval gate): `DATABASE_URL=… npm run migrate` applies exactly the lane-A sequence; rehearsal evidence says zero failures are expected.
+4. Post-repair: re-run Q3–Q5 (expected: 18 rows in schema_migrations; 43 public tables; the §13 object/constraint list), then endpoint smoke tests (unread notifications, delivery-zones, prescription retrieval, medication order, one-active guard) and confirm Vercel runtime logs no longer show the E1–E5 failures.
+5. Note for review: the observed 006-anomaly (§6) remains explained only after Q3's `applied_at` timestamps — no longer a repair blocker (order-independence proven in rehearsal), but still required for the incident record.
