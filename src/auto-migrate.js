@@ -131,20 +131,25 @@ async function applyPendingMigrations() {
   const done = [];
   for (const { name, sql } of pendingEntries) {
     try {
-      await retryTransientConnection(
+      const appliedNow = await retryTransientConnection(
         () => withTransaction(async (client) => {
           await client.query(`SELECT pg_advisory_xact_lock($1)`, [ADVISORY_LOCK_KEY]);
           // Re-check under the lock: another instance may have applied it while
           // this one waited.
           const current = await appliedSet(client);
-          if (current.has(name)) return;
+          if (current.has(name)) return false;
           await client.query(sql);
           await client.query(`INSERT INTO schema_migrations (id) VALUES ($1)`, [name]);
-          done.push(name);
+          return true;
         }),
         `migration ${name}`
       );
-      if (done.includes(name)) console.log(`[auto-migrate] applied ${name}`);
+      // Record success only AFTER COMMIT; a failed COMMIT must never be
+      // reported as applied just because the transaction body ran.
+      if (appliedNow) {
+        done.push(name);
+        console.log(`[auto-migrate] applied ${name}`);
+      }
     } catch (err) {
       console.error(`[auto-migrate] FAILED ${name}:`, err.code || err.message);
       return { applied: done, error: `${name}: ${err.code || err.message}` };
