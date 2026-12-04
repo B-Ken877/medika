@@ -109,12 +109,15 @@ describe("agent console — review card, then Submit Payment Request as the LAST
     expect(sessionPage).toContain("setReviewed(true)");
   });
 
-  it("the LAST intake step pushes the payment request to the member's device", () => {
-    expect(sessionPage).toContain("Voye demann peman an");
-    expect(sessionPage).toMatch(/agentCreatePaymentRequest\(token!, sessionId!\)/);
-    // The payment happens on the member's phone, not the agent's.
-    expect(sessionPage).toContain("SOU TELEFÒN PAS YAN AN");
-    expect(sessionPage).toContain("Peman an ap louvri sou telefòn pasyan an.");
+  it("the LAST intake step offers only Phase 1 manual external MonCash", () => {
+    expect(sessionPage).toContain("MonCash manyèl (Faz 1) — kòmanse tranzaksyon an deyò");
+    expect(sessionPage).toMatch(/agentCreatePaymentRequest\(token!, sessionId!, "manual_external"\)/);
+    expect(sessionPage).not.toContain("Voye pop-up peman an sou telefòn pasyan an");
+    expect(sessionPage).not.toContain("onClick={requestPayment}");
+    // The legacy member-device popup remains implemented for future use,
+    // but the active agent booking path must not offer it.
+    expect(modal).toContain("Similasyon tès — pa gen vrè lajan k ap deplase.");
+    expect(sessionPage).toContain("Pa mande PIN oswa OTP janm.");
   });
 
   it("while pending: the call MUST stay open (explicit instruction)", () => {
