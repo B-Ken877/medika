@@ -53,6 +53,46 @@ const ADVISORY_LOCK_KEY = 813622010;
 
 let pending = null; // module-singleton: one auto-migration per function instance
 
+// A Neon compute may need more than one pg connection timeout to accept a
+// connection after a Vercel cold start. Retry only transport/startup failures;
+// SQL errors (bad constraints, invalid migrations, auth failures) must fail
+// immediately rather than being disguised as transient.
+const RETRY_DELAYS_MS = [250, 1000, 2500];
+const TRANSIENT_CONNECTION_CODES = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EHOSTUNREACH', 'EPIPE',
+  '57P01', '57P02', '57P03', '53300', '08000', '08001', '08003', '08004', '08006',
+]);
+
+function isTransientConnectionError(err) {
+  const code = String(err?.code || '').toUpperCase();
+  if (TRANSIENT_CONNECTION_CODES.has(code)) return true;
+  const message = String(err?.message || '').toLowerCase();
+  return [
+    'connection terminated due to connection timeout',
+    'connection timeout',
+    'timeout expired',
+    'socket hang up',
+    'server closed the connection unexpectedly',
+    'the database system is starting up',
+    'terminating connection due to administrator command',
+  ].some((part) => message.includes(part));
+}
+
+async function retryTransientConnection(operation, label, delaysMs = RETRY_DELAYS_MS) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await operation();
+    } catch (err) {
+      const delayMs = delaysMs[attempt - 1];
+      if (!isTransientConnectionError(err) || delayMs === undefined) throw err;
+      console.warn(
+        `[auto-migrate] transient database connection failure during ${label} (attempt ${attempt}/${delaysMs.length + 1}); retrying in ${delayMs}ms`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 /** Ordered [{ name, sql }] straight from the embedded bundle (no fs needed). */
 function migrationEntries() {
   return Object.entries(MIGRATION_BUNDLE)
@@ -79,7 +119,10 @@ async function applyPendingMigrations() {
     console.error('[auto-migrate] the migrations bundle is empty — cannot self-migrate. Run `npm run migrate` manually.');
     return { applied: [], error: 'migrations-bundle-empty' };
   }
-  const applied = await appliedSet({ query: (t, p) => query(t, p) });
+  const applied = await retryTransientConnection(
+    () => appliedSet({ query: (t, p) => query(t, p) }),
+    'migration history read'
+  );
   const pendingEntries = entries.filter(({ name }) => !applied.has(name));
   if (pendingEntries.length === 0) {
     return { applied: [] };
@@ -88,17 +131,25 @@ async function applyPendingMigrations() {
   const done = [];
   for (const { name, sql } of pendingEntries) {
     try {
-      await withTransaction(async (client) => {
-        await client.query(`SELECT pg_advisory_xact_lock($1)`, [ADVISORY_LOCK_KEY]);
-        // Re-check under the lock: another instance may have applied it while
-        // this one waited.
-        const current = await appliedSet(client);
-        if (current.has(name)) return;
-        await client.query(sql);
-        await client.query(`INSERT INTO schema_migrations (id) VALUES ($1)`, [name]);
+      const appliedNow = await retryTransientConnection(
+        () => withTransaction(async (client) => {
+          await client.query(`SELECT pg_advisory_xact_lock($1)`, [ADVISORY_LOCK_KEY]);
+          // Re-check under the lock: another instance may have applied it while
+          // this one waited.
+          const current = await appliedSet(client);
+          if (current.has(name)) return false;
+          await client.query(sql);
+          await client.query(`INSERT INTO schema_migrations (id) VALUES ($1)`, [name]);
+          return true;
+        }),
+        `migration ${name}`
+      );
+      // Record success only AFTER COMMIT; a failed COMMIT must never be
+      // reported as applied just because the transaction body ran.
+      if (appliedNow) {
         done.push(name);
-      });
-      if (done.includes(name)) console.log(`[auto-migrate] applied ${name}`);
+        console.log(`[auto-migrate] applied ${name}`);
+      }
     } catch (err) {
       console.error(`[auto-migrate] FAILED ${name}:`, err.code || err.message);
       return { applied: done, error: `${name}: ${err.code || err.message}` };
@@ -179,3 +230,4 @@ module.exports = { ensureMigrations, migrationsReady, migrationsGate, migrationE
 
 // Test-only helper (kept out of the public contract above).
 module.exports.__resetForTests = () => { pending = null; };
+module.exports.__test = { isTransientConnectionError, retryTransientConnection };
