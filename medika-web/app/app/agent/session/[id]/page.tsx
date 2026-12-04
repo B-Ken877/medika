@@ -813,8 +813,8 @@ export default function AgentSessionPage() {
             </div>
           )}
 
-          {/* ── STEP 4: BOOKED — the member validated; the consultation exists.
-              This is the automatic end of the intake: no extra agent action. ── */}
+          {/* ── STEP 4: BOOKED — payment was independently verified and the
+              agent finalized the consultation. Server state is authoritative. ── */}
           {stage === "booked" && !inWrapUp && (
             <div className="stack cf" style={{ maxWidth: 640, margin: "0 auto", width: "100%" }}>
               <div className="payreq-card paid" role="status">
