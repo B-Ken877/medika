@@ -31,6 +31,8 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const { Pool } = await import('pg');
+const autoMigrateModule = await import('../src/auto-migrate.js');
+const autoMigrate = autoMigrateModule.default ?? autoMigrateModule;
 
 /** Parse the worker DATABASE_URL (set by global-setup) into parts. */
 function baseUrlParts() {
@@ -149,6 +151,31 @@ afterAll(async () => {
     try { await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); } catch { /* best effort */ }
     await admin.end();
   }
+});
+
+describe('auto-migrate transient database connection retry', () => {
+  it('retries Neon connection timeouts with bounded backoff', async () => {
+    let calls = 0;
+    const result = await autoMigrate.__test.retryTransientConnection(async () => {
+      calls += 1;
+      if (calls < 3) throw new Error('Connection terminated due to connection timeout');
+      return 'connected';
+    }, 'unit test', [1, 1]);
+
+    expect(result).toBe('connected');
+    expect(calls).toBe(3);
+  });
+
+  it('does not retry permanent SQL errors', async () => {
+    let calls = 0;
+    const error = Object.assign(new Error('permission denied'), { code: '42501' });
+    await expect(autoMigrate.__test.retryTransientConnection(async () => {
+      calls += 1;
+      throw error;
+    }, 'unit test', [1, 1])).rejects.toBe(error);
+
+    expect(calls).toBe(1);
+  });
 });
 
 describe('auto-migrate: the API self-heals a fresh production database', () => {
