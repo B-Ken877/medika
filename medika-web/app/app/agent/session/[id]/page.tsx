@@ -10,11 +10,10 @@
  * the member's own scheduling experience — the exact /app/consult flow,
  * component for component: the same iOS consult column (.cf, same card
  * language, same labels, same placeholder, the member's words), in the same
- * order (intake → doctor → payment). The ONLY agent-side difference is the
- * last action: instead of paying, the wizard ends with a "Voye demann
- * peman an" button that pushes the MonCash popup to THE MEMBER'S device —
- * and the consultation is created for them the moment they validate it.
- * That payment request is the last step of the intake.
+ * order (intake → doctor → payment). The agent's final step is Phase 1
+ * manual external MonCash: the agent initiates the transaction outside
+ * Medika, the patient authorizes privately on their own phone, and an
+ * independent verifier checks the receiving account before booking.
  *
  * The step shown is DERIVED from server state on every refresh (poll + WS)
  * and switches AUTOMATICALLY — submitting the form advances to the doctor
@@ -294,8 +293,6 @@ export default function AgentSessionPage() {
   /** THE FINAL INTAKE STEP: push the payment request to the member's device.
    *  The MonCash popup lands on THEIR phone while the call stays open; when
    *  they validate it, the backend creates the consultation for them. */
-  const requestPayment = () => act(() => agentCreatePaymentRequest(token!, sessionId!));
-
   /** Phase 1 manual external MonCash (issue #151): NO popup — the agent
    *  initiates the MonCash transaction offline from the approved device,
    *  the member authorizes privately on their own phone, and the reference
@@ -694,38 +691,29 @@ export default function AgentSessionPage() {
                 </div>
               )}
 
-              {/* THE LAST STEP OF THE INTAKE: choose the payment path.
-                  (a) Member-device popup (default); (b) Phase 1 manual
-                  external MonCash (issue #151) — no popup, the agent
-                  initiates the transaction offline and records the
-                  reference afterwards. Neither confirms anything yet. */}
+              {/* Phase 1 has ONE active agent payment path: external MonCash.
+                  The legacy member-device simulation remains in its own code
+                  for future use, but is deliberately not offered in this flow. */}
               {reviewed && canRequestPayment && (
                 <div className="stack">
                   <button
                     className="btn btn-primary btn-block btn-lg"
                     disabled={busy || !amountValid}
-                    onClick={requestPayment}
-                  >
-                    <ExternalLink size={17} aria-hidden /> Voye pop-up peman an sou telefòn pasyan an — {formatCurrency(amount)}
-                  </button>
-                  <div role="separator" className="tiny muted text-center">— oswa —</div>
-                  <button
-                    className="btn btn-block"
-                    disabled={busy || !amountValid}
                     onClick={requestManualPayment}
-                    title="Faz 1: ajan an kòmanse tranzaksyon MonCash lan deyò, pasyan an antre kòd li sou telefòn li li menm"
+                    title="Faz 1: ajan an kòmanse tranzaksyon MonCash lan deyò; pasyan an otorize l sou telefòn pa li."
                   >
-                    MonCash manyèl (Faz 1) — kòmanse tranzaksyon an deyò
+                    MonCash manyèl (Faz 1) — kòmanse tranzaksyon an deyò · {formatCurrency(amount)}
                   </button>
                   <p className="tiny muted text-center">
-                    Toudejou: pasyan an antre kòd MonCash li SOU TELEFÒN LI LI MENM — pa mande PIN oswa OTP janm.
+                    Pasyan an dwe wè montan egzak la epi otorize peman an sou pwòp telefòn li.
+                    Pa mande PIN oswa OTP janm.
                   </p>
                 </div>
               )}
 
               {!payReq?.status && reviewed && canRequestPayment && (
                 <p className="muted small" style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                  <ExternalLink size={14} aria-hidden /> Peman an dewoule SOU TELEFÒN PAS YAN AN — pa sou telefòn ou.
+                  <ExternalLink size={14} aria-hidden /> Peman an fèt deyò Medika; pasyan an antre PIN li sèlman nan MonCash sou pwòp telefòn li.
                 </p>
               )}
 
