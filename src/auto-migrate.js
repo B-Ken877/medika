@@ -53,8 +53,8 @@ const ADVISORY_LOCK_KEY = 813622010;
 
 let pending = null; // module-singleton: one auto-migration per function instance
 
-// Neon can take longer than one pg connection timeout to wake a suspended
-// compute after a Vercel cold start. Retry only transport/startup failures;
+// A Neon compute may need more than one pg connection timeout to accept a
+// connection after a Vercel cold start. Retry only transport/startup failures;
 // SQL errors (bad constraints, invalid migrations, auth failures) must fail
 // immediately rather than being disguised as transient.
 const RETRY_DELAYS_MS = [250, 1000, 2500];
@@ -65,7 +65,7 @@ const TRANSIENT_CONNECTION_CODES = new Set([
 
 function isTransientConnectionError(err) {
   const code = String(err?.code || '').toUpperCase();
-  if (TRANSIENT_CONNECTION_CODES.has(code) || code.startsWith('08')) return true;
+  if (TRANSIENT_CONNECTION_CODES.has(code)) return true;
   const message = String(err?.message || '').toLowerCase();
   return [
     'connection terminated due to connection timeout',
