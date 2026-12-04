@@ -4,10 +4,11 @@
  * the member's own scheduling experience — the exact /app/consult flow,
  * component for component (same iOS consult column, same card language,
  * same labels, the member's words) — with ONE agent-side difference at the
- * end: instead of paying, the wizard's LAST STEP is a "Voye demann peman an"
- * button that pushes the MonCash-style popup to the MEMBER'S device WITHOUT
- * the call ever dropping → on Pay the consultation is created FOR THE
- * MEMBER, nobody is redirected, and it appears on the member's dashboard.
+ * end: the agent starts a manual external MonCash request. The patient
+ * authorizes privately on their own phone; the transaction reference is
+ * independently verified before the agent finalizes the consultation.
+ * The call stays open, and the booked consultation appears on the member's
+ * dashboard. The old simulated popup remains available only as preserved code.
  *
  * Web suite has no jsdom/RTL: source-contract style (assert the exact
  * strings, paths and structural guarantees in the sources), mirroring
