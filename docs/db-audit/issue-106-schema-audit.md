@@ -166,26 +166,41 @@ Residual uncertainty (unchanged from §6/§9): the rehearsal proves the chain he
 
 ---
 
-## 15. Live read-only follow-up (2026-12-04)
+## 15. Live production verification (2026-12-04)
 
-The historical production observation in §2/§13 was rechecked against the Vercel-linked Medika Neon project. This section supersedes the older “exactly {001, 002, 003, 006}” statement as the **current** database state; the older state remains the incident's original observation.
+The historical production observation in §2/§13 remains the original incident snapshot. This section records the subsequent read-only inspection and the completed production repair.
 
-### Identity evidence
+### Database identity evidence
 
-- Vercel project: `medika` (Git-linked to `B-Ken877/medika`).
-- Matching Neon project: `floral-tooth-20370420`; production branch: `main` (`br-nameless-shadow-b88w9dmn`).
-- The same Neon project contains Vercel-created preview branches named `preview/feat/issue-151-manual-moncash-phase1` and `preview/docs/issue-106-audit-update`, both parented to `main`. Its schema contains the Medika contact-center, consultations, prescriptions, medication and payment tables (43 public base tables). This is strong linkage evidence for the Vercel production database.
-- Vercel's `DATABASE_NEON_PROJECT_ID` environment entry is an integration-store secret and the Vercel API does not expose its value; therefore a direct string comparison against the Neon project ID could not be made. No database credentials were read or disclosed.
+- Vercel project: `medika`, Git-linked to `B-Ken877/medika`.
+- Neon project: `floral-tooth-20370420`; production branch: `main` (`br-nameless-shadow-b88w9dmn`).
+- This Neon project contains Vercel-created preview branches for the Medika PR refs, parented to `main`, and the expected Medika schema (43 public base tables). This is the strongest available linkage evidence for the production database.
+- Vercel masks the integration-backed `DATABASE_NEON_PROJECT_ID` value, so a direct string comparison could not be performed. No database credentials were read or disclosed.
 
-### Current production-branch catalog (read-only)
+### Final production schema state
 
-- `schema_migrations` contains **001–017**. The original 006 ordering anomaly remains visible: 006 was applied on 2026-10-28, before 004/005 on 2026-11-09. Migrations 007–017 are recorded; **018 is not yet applied**.
-- Public base-table count: **43**, matching the rehearsed full schema.
-- Q4 pre-flight: the expected pre-018 CHECK constraint names are present, including `consultations_status_check`, `users_role_check`, `medication_orders_status_check`, `medication_order_events_event_type_check`, `medication_payments_status_check`, and `agent_payment_requests_status_check`. The two 018-only constraints (`agent_payment_requests_four_eyes_check` and `agent_payment_requests_verification_method_check`) are absent, as expected before 018.
-- Q5: all five consultation lifecycle columns (`offer_deadline`, `accepted_at`, `expires_at`, `reroute_after`, `close_reason`) are present. The old §9 expectation of zero rows was based on the original pre-repair state and is now obsolete.
-- The 018-only `transaction_ref` column and `uq_agent_payment_transaction_ref` index are absent, as expected before this PR is deployed.
+- `schema_migrations` contains **001–018**. Migration `018_agent_manual_moncash.sql` was recorded at **2026-12-04 17:34:42.843 UTC**.
+- Public base-table count remains **43**.
+- The `agent_payment_requests.transaction_ref` column exists.
+- The unique index `uq_agent_payment_transaction_ref` exists.
+- Both `agent_payment_requests_four_eyes_check` and `agent_payment_requests_verification_method_check` exist.
+- The five consultation lifecycle columns (`offer_deadline`, `accepted_at`, `expires_at`, `reroute_after`, `close_reason`) remain present.
+- The historical 006 ordering anomaly remains visible: 006 was applied on 2026-10-28, before 004/005 on 2026-11-09. It did not prevent the completed 018 migration.
 
-### Deployment verification limitation
+### Cold-start failure and repair
 
-Vercel runtime-log retrieval on the current Hobby plan rejected the requested 60-minute query because that retention window is not available. Therefore this audit does **not** claim to have verified `[auto-migrate] applied` log lines. The database catalog itself confirms that production has already advanced through 017. After merging PR #152, verify that 018 appears in `schema_migrations`, that its new columns/constraints/index exist, and run the post-deploy endpoint smoke tests. Do not manually execute 018 if the cold-start auto-migration has already recorded it.
+The first production deployment of PR #152 logged `[auto-migrate] failed: Connection terminated due to connection timeout`. The migration gate was fail-open, so `/api/health` still returned 200 while migration 018 remained unapplied. The subsequent database-backed specialty-price endpoint worked, consistent with a transient cold-start connection timeout.
+
+PR #154 added bounded retries for known transient PostgreSQL transport/startup errors around the migration-history read and each migration transaction. Permanent SQL/authentication errors are not retried, and a migration is reported as applied only after COMMIT succeeds. The same retry-enabled code applied 018 on the isolated Vercel preview branch before production rollout.
+
+### Production deployment smoke checks
+
+Production deployment `dpl_3aKVFZxVVoD9z2zdWrLw9nzLatUK` (main commit `570dc0bc218933dcf1eeadfecd879534dffc54c6`) reached READY. After its cold start:
+
+- `GET /api/health` → **200 OK**.
+- `GET /api/specialties/price?specialty=Cardiologie` → **200**, price `1500`.
+- `GET /api/agent/ops/review` without credentials → **401 Missing authorization header**, the expected authorization response rather than a server error.
+- A direct read-only catalog query confirmed migrations 001–018 and all 018 objects listed above.
+
+No production SQL was run manually; the application's automatic migration runner applied 018. The initial timeout was observed in runtime logs. The final deployment's runtime-log query returned no entries, so the database catalog and endpoint checks are the evidence of successful repair.
 
