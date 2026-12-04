@@ -14,10 +14,12 @@ const { v4: uuidv4 } = require('uuid');
 const { authenticate, requireRole } = require('../auth');
 const ops = require('../repos/agent-ops');
 const lifecycle = require('../agent-lifecycle');
+const agentBooking = require('../agent-assisted-booking');
 const usersRepo = require('../repos/users');
 const specialtiesRepo = require('../repos/specialties');
 const consultationsRepo = require('../repos/consultations');
 const paymentRequestsRepo = require('../repos/agent-payment-requests');
+const paymentsRepo = require('../repos/payments');
 const { config, simulationAllowed } = require('../config');
 
 const router = express.Router();
@@ -309,6 +311,12 @@ function paymentRequestView(row) {
     id: api.id, sessionId: api.sessionId, patientId: api.patientId,
     doctorId: api.doctorId, specialty: api.specialty, amount: api.amount,
     currency: api.currency, status: api.status,
+    paymentMethod: api.paymentMethod,
+    transactionRef: api.transactionRef,
+    transactionRefEnteredAt: api.transactionRefEnteredAt,
+    verifiedAt: api.verifiedAt,
+    verificationMethod: api.verificationMethod,
+    reviewReason: api.reviewReason,
     consultationId: api.consultationId,
     createdAt: api.createdAt, paidAt: api.paidAt, expiresAt: api.expiresAt,
   };
@@ -321,7 +329,7 @@ router.post('/agent/sessions/:id/payment-request', authenticate, requireRole(...
     return res.status(409).json({ error: 'Sesyon an pa aktif — peman mande pandan apèl la' });
   }
   if (!String(session.intake_description || '').trim()) {
-    return res.status(409).json({ error: 'Ranpli entèvyou a (sa pasyan an ap santi) anvan w voye demann peman an' });
+    return res.status(409).json({ error: 'Ranpli entèvyou a (sa pasyan an ap senti) anvan w voye demann peman an' });
   }
   const specialty = session.specialty;
   if (!specialty) {
@@ -335,60 +343,106 @@ router.post('/agent/sessions/:id/payment-request', authenticate, requireRole(...
   if (!patient || patient.role !== 'patient') {
     return res.status(404).json({ error: 'Pasyan pa jwenn' });
   }
-  // The MEMBER is the one who pays — the simulation authorization is theirs
-  // (resolved from the DB user, never client input). Fail-closed: on a
-  // deployment without simulation there is no agent-assisted payment.
-  if (!simulationAllowed(patient)) {
-    return res.status(503).json({ error: 'Mòd peman tès la pa aktive sou deploieman sa a' });
-  }
-  const pending = await paymentRequestsRepo.pendingForPatient(session.patient_id);
-  if (pending) {
-    return res.status(409).json({ error: 'Pasyan an gen yon demann peman an atann deja — anile l anvan w voye yon lòt', requestId: pending.id });
+  // Two payment methods share one referee: at most ONE money-in-flight
+  // request per member (uq_agent_payment_pending widened by migration 018).
+  const existing = await paymentRequestsRepo.activeForPatient(session.patient_id);
+  if (existing) {
+    return res.status(409).json({ error: 'Pasyan an gen yon demann peman ki ap trete deja — anile l anvan w voye yon lòt', requestId: existing.id, status: existing.status });
   }
   const requestId = 'apr_' + uuidv4().substring(0, 12);
   const orderId = `APR_${Date.now()}_${requestId}`;
-  const expiresAt = new Date(Date.now() + config.agentPaymentRequestTtlSeconds * 1000);
-  try {
-    // The payments row the member's confirm will verify + consume (PENDING
-    // + simulated — created first; a losing race below only leaves a
-    // harmless never-verified PENDING row, exactly like the self-service flow).
-    const payment = await require('../repos/payments').create({
-      order_id: orderId, patient_id: session.patient_id, amount: price, simulated: true,
+  const method = String(req.body?.method || 'member_device');
+  if (!['member_device', 'manual_external'].includes(method)) {
+    return res.status(400).json({ error: 'Metòd peman pa valab' });
+  }
+
+  if (method === 'member_device') {
+    // The MEMBER is the one who pays — the simulation authorization is theirs
+    // (resolved from the DB user, never client input). Fail-closed: on a
+    // deployment without simulation there is no agent-assisted popup payment.
+    if (!simulationAllowed(patient)) {
+      return res.status(503).json({ error: 'Mòd peman tès la pa aktive sou deploieman sa a' });
+    }
+    const expiresAt = new Date(Date.now() + config.agentPaymentRequestTtlSeconds * 1000);
+    try {
+      // The payments row the member's confirm will verify + consume (PENDING
+      // + simulated — created first; a losing race below only leaves a
+      // harmless never-verified PENDING row, exactly like the self-service flow).
+      const payment = await paymentsRepo.create({
+        order_id: orderId, patient_id: session.patient_id, amount: price, simulated: true,
+      });
+      if (!payment) throw Object.assign(new Error('order_id collision'), { code: '23505' });
+      await paymentRequestsRepo.create({
+        id: requestId, sessionId: session.id, patientId: session.patient_id,
+        doctorId: session.chosen_doctor_id || null, specialty, amount: price,
+        orderId, createdBy: req.user.id, expiresAt,
+      });
+    } catch (err) {
+      // uq_agent_payment_pending is the authoritative referee against a
+      // concurrent request for the same member.
+      if (err && err.code === '23505') {
+        return res.status(409).json({ error: 'Yon demann peman an atann deja pou pasyan an' });
+      }
+      throw err;
+    }
+    await ops.recordEvent({
+      sessionId: session.id, eventType: 'payment_request_created', actorId: req.user.id,
+      metadata: { requestId, amount: price, specialty, doctorId: session.chosen_doctor_id || null },
     });
-    if (!payment) throw Object.assign(new Error('order_id collision'), { code: '23505' });
-    await paymentRequestsRepo.create({
+    // Realtime + durable: the popup must appear on the member's device NOW,
+    // and survive a closed tab via the notification outbox.
+    if (hub(req)) {
+      hub(req).publishToUser(session.patient_id, {
+        type: 'payment:request', requestId, sessionId: session.id, amount: price, specialty,
+      });
+    }
+    const notifications = require('../notifications/emit');
+    notifications.emit({
+      userId: session.patient_id,
+      eventType: 'payment:request',
+      idempotencyKey: `payment-request:${requestId}`,
+      ...notifications.COPY.paymentRequest,
+    });
+    const row = await paymentRequestsRepo.byId(requestId);
+    return res.status(201).json(row ? paymentRequestView(row) : { id: requestId, status: 'pending', amount: price, specialty, expiresAt, orderId });
+  }
+
+  // ── manual_external (issue #151 Phase 1): NO MonCash API integration. ──
+  // Medika displays the authoritative amount; the agent initiates the MonCash
+  // transaction OFFLINE from an approved device (never from here), the member
+  // authorizes privately on their own phone, and the agent records the
+  // transaction reference afterwards via .../manual/record. NO payments row
+  // exists yet — payment is only trusted after independent verification —
+  // and NO expires_at: the hold policy is an open owner decision (issue
+  // #151 §9), so Medika must not invent a timeout here.
+  try {
+    const row = await paymentRequestsRepo.create({
       id: requestId, sessionId: session.id, patientId: session.patient_id,
       doctorId: session.chosen_doctor_id || null, specialty, amount: price,
-      orderId, createdBy: req.user.id, expiresAt,
+      orderId, createdBy: req.user.id, expiresAt: null,
+      paymentMethod: 'manual_external',
     });
+    if (!row) throw Object.assign(new Error('order_id collision'), { code: '23505' });
   } catch (err) {
-    // uq_agent_payment_pending is the authoritative referee against a
-    // concurrent request for the same member.
     if (err && err.code === '23505') {
-      return res.status(409).json({ error: 'Yon demann peman an atann deja pou pasyan an' });
+      return res.status(409).json({ error: 'Yon demann peman ap trete deja pou pasyan an' });
     }
     throw err;
   }
   await ops.recordEvent({
-    sessionId: session.id, eventType: 'payment_request_created', actorId: req.user.id,
-    metadata: { requestId, amount: price, specialty, doctorId: session.chosen_doctor_id || null },
+    sessionId: session.id, eventType: 'manual_payment_request_created', actorId: req.user.id,
+    metadata: { requestId, amount: price, currency: 'HTG', specialty, doctorId: session.chosen_doctor_id || null },
   });
-  // Realtime + durable: the popup must appear on the member's device NOW,
-  // and survive a closed tab via the notification outbox.
+  // Realtime: the member's assist view shows the amount due + that the
+  // agent will send the MonCash request (issue #151 §7 step 1).
   if (hub(req)) {
     hub(req).publishToUser(session.patient_id, {
-      type: 'payment:request', requestId, sessionId: session.id, amount: price, specialty,
+      type: 'payment:manual-request', requestId, sessionId: session.id, amount: price, currency: 'HTG', specialty,
     });
+    hub(req).publishToUser(req.user.id, { type: 'agent:session-update', sessionId: session.id, paymentRequestId: requestId });
   }
-  const notifications = require('../notifications/emit');
-  notifications.emit({
-    userId: session.patient_id,
-    eventType: 'payment:request',
-    idempotencyKey: `payment-request:${requestId}`,
-    ...notifications.COPY.paymentRequest,
-  });
   const row = await paymentRequestsRepo.byId(requestId);
-  return res.status(201).json(row ? paymentRequestView(row) : { id: requestId, status: 'pending', amount: price, specialty, expiresAt, orderId });
+  return res.status(201).json(row ? paymentRequestView(row) : { id: requestId, status: 'pending_external', amount: price, specialty, orderId });
 }));
 
 router.get('/agent/sessions/:id/payment-request', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
@@ -402,13 +456,252 @@ router.post('/agent/sessions/:id/payment-request/cancel', authenticate, requireR
   const session = await loadSessionForAgent(req, res);
   if (!session) return;
   const row = await paymentRequestsRepo.pendingForSession(session.id);
-  if (!row) return res.status(409).json({ error: 'Pa gen demann peman an atann pou sesyon sa a' });
-  await paymentRequestsRepo.markStatus(row.id, 'cancelled');
-  await ops.recordEvent({ sessionId: session.id, eventType: 'payment_request_cancelled', actorId: req.user.id, metadata: { requestId: row.id } });
-  if (hub(req)) {
-    hub(req).publishToUser(session.patient_id, { type: 'payment:request-cancelled', requestId: row.id, sessionId: session.id });
+  if (row) {
+    await paymentRequestsRepo.markStatus(row.id, 'cancelled');
+    await ops.recordEvent({ sessionId: session.id, eventType: 'payment_request_cancelled', actorId: req.user.id, metadata: { requestId: row.id } });
+    if (hub(req)) {
+      hub(req).publishToUser(session.patient_id, { type: 'payment:request-cancelled', requestId: row.id, sessionId: session.id });
+    }
+    return res.json({ status: 'cancelled' });
   }
-  return res.json({ status: 'cancelled' });
+  // Manual external states (migration 018): a recorded transaction reference
+  // (pending_verification) can only be withdrawn by a SUPERVISOR — the
+  // recording agent must not be able to make a recorded payment vanish.
+  const manual = await paymentRequestsRepo.latestForSession(session.id);
+  if (manual && ['pending_external', 'pending_verification', 'needs_review'].includes(manual.status)) {
+    const isSupervisor = SUPERVISOR_ROLES.includes(req.user.role);
+    if (manual.status === 'pending_verification' && !isSupervisor) {
+      return res.status(403).json({ error: 'Se sipèvizè a ka anile yon demann ki gen referans anrejistre' });
+    }
+    await paymentRequestsRepo.cancelManual(manual.id);
+    await ops.recordEvent({ sessionId: session.id, eventType: 'manual_payment_cancelled', actorId: req.user.id, metadata: { requestId: manual.id, fromStatus: manual.status } });
+    if (hub(req)) {
+      hub(req).publishToUser(session.patient_id, { type: 'payment:manual-cancelled', requestId: manual.id, sessionId: session.id });
+      hub(req).publishToUser(req.user.id, { type: 'agent:session-update', sessionId: session.id, paymentRequestId: manual.id });
+    }
+    return res.json({ status: 'cancelled' });
+  }
+  return res.status(409).json({ error: 'Pa gen demann peman an atann pou sesyon sa a' });
+}));
+
+// ─── Phase 1 manual external MonCash (issue #151 §7-§8) ─────────────────────
+// Deliberately manual: the agent initiates the MonCash transaction from an
+// approved separate device, the member authorizes privately on their own
+// phone, the agent records the transaction REFERENCE here, and a SUPERVISOR
+// OTHER than the recording agent independently verifies it before the
+// booking can be finalized. No endpoint accepts or stores a PIN, OTP or any
+// payment credential — payloads containing such fields are rejected.
+
+const MANUAL_REF_RE = /^[A-Za-z0-9][A-Za-z0-9-]{5,39}$/;
+const VERIFY_METHODS = ['receiving_account_history', 'moncash_statement', 'supervisor_reconciliation'];
+
+function rejectCredentialFields(body, res) {
+  // Phase 1 safety rule: the agent NEVER asks for the member's MonCash PIN,
+  // OTP or password (issue #151). Any payload carrying such a field is a
+  // process violation — refuse it loudly instead of ignoring it silently.
+  const banned = ['pin', 'otp', 'password', 'code', 'secret'];
+  const hit = banned.find((k) => body && body[k] !== undefined);
+  if (hit) {
+    res.status(400).json({ error: `Entèdi mande oswa anrejistre yon ${hit} MonCash — pasyan an antre kòd li sou telefòn li li menm` });
+    return true;
+  }
+  return false;
+}
+
+/** The request a manual action operates on: latest for the session, must be
+ *  a manual_external request (the member_device popup never flows here). */
+async function loadManualRequest(sessionId, res) {
+  const row = await paymentRequestsRepo.latestForSession(sessionId);
+  if (!row || row.payment_method !== 'manual_external') {
+    res.status(409).json({ error: 'Pa gen demann MonCash manyèl pou sesyon sa a' });
+    return null;
+  }
+  return row;
+}
+
+/**
+ * POST .../manual/record — the agent submits the MonCash transaction/reference
+ * ID AFTER independently checking the approved receiving account. Moves the
+ * request pending_external → pending_verification. Duplicate references are
+ * rejected by uq_agent_payment_transaction_ref and the request is parked in
+ * needs_review for supervisor reconciliation.
+ */
+router.post('/agent/sessions/:id/payment-request/manual/record', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
+  const session = await loadSessionForAgent(req, res);
+  if (!session) return;
+  if (rejectCredentialFields(req.body, res)) return;
+  const request = await loadManualRequest(session.id, res);
+  if (!request) return;
+  if (request.status !== 'pending_external') {
+    return res.status(409).json({ error: 'Demann lan pa nan eta pending_external', status: request.status });
+  }
+  const transactionRef = String(req.body?.transactionRef || '').trim();
+  if (!MANUAL_REF_RE.test(transactionRef)) {
+    return res.status(400).json({ error: 'Referans transaksyon MonCash la pa valab (6-40 karaktè alafanimerik)' });
+  }
+  const paidPhone = req.body?.paidPhone !== undefined ? String(req.body.paidPhone).trim() : null;
+  if (paidPhone && !/^[+0-9 ()-]{5,20}$/.test(paidPhone)) {
+    return res.status(400).json({ error: 'Nimewo telefòn pa valab' });
+  }
+  let updated;
+  try {
+    updated = await paymentRequestsRepo.recordTransactionRef(request.id, {
+      transactionRef, paidPhone: paidPhone || null, enteredBy: req.user.id,
+    });
+  } catch (err) {
+    if (err && err.code === '23505') {
+      // The SAME MonCash reference was already recorded on another request —
+      // block reuse and route the case to supervisor review (issue #151 §9).
+      await paymentRequestsRepo.markNeedsReview(request.id, 'duplicate_transaction_reference');
+      await ops.recordEvent({ sessionId: session.id, eventType: 'duplicate_transaction_reference', actorId: req.user.id, metadata: { requestId: request.id } });
+      return res.status(409).json({ error: 'Referans sa a deja anrejistre sou yon lòt demann — demann lan ale nan revizyon sipèvizè', needsReview: true });
+    }
+    throw err;
+  }
+  if (!updated) {
+    return res.status(409).json({ error: 'Demann lan chanje eta pandan operasyon an', status: (await paymentRequestsRepo.byId(request.id)).status });
+  }
+  await ops.recordEvent({
+    sessionId: session.id, eventType: 'manual_transaction_recorded', actorId: req.user.id,
+    metadata: { requestId: request.id, transactionRef, paidPhone: paidPhone || null },
+  });
+  if (hub(req)) {
+    hub(req).publishToUser(session.patient_id, { type: 'payment:manual-recorded', requestId: request.id, sessionId: session.id });
+    hub(req).publishToUser(req.user.id, { type: 'agent:session-update', sessionId: session.id, paymentRequestId: request.id });
+  }
+  const notifications = require('../notifications/emit');
+  notifications.emit({
+    userId: session.patient_id,
+    eventType: 'payment:manual-recorded',
+    idempotencyKey: `payment-request:${request.id}:recorded`,
+    ...notifications.COPY.manualPaymentRecorded,
+  });
+  return res.status(201).json({ status: 'pending_verification', requestId: request.id, transactionRef });
+}));
+
+/**
+ * POST .../manual/verify — INDEPENDENT verification by a supervisor who is
+ * NOT the agent who recorded the reference (four-eyes, DB-enforced). Re-valid
+ * amounts are re-checked against the CURRENT specialty price; the payments
+ * row is created PAID with the transaction reference (payments.transaction_id
+ * UNIQUE is the second duplicate referee). Status → verified; the booking is
+ * NOT finalized yet — that is the explicit finalize step.
+ */
+router.post('/agent/sessions/:id/payment-request/manual/verify', authenticate, requireRole(...SUPERVISOR_ROLES), guard(async (req, res) => {
+  const session = await loadSessionForAgent(req, res);
+  if (!session) return;
+  if (rejectCredentialFields(req.body, res)) return;
+  const request = await loadManualRequest(session.id, res);
+  if (!request) return;
+  if (request.status !== 'pending_verification') {
+    return res.status(409).json({ error: 'Demann lan pa nan eta pending_verification', status: request.status });
+  }
+  if (request.transaction_ref_entered_by === req.user.id) {
+    return res.status(409).json({ error: 'Ou pa ka verifye yon referans ou menm ki te anrejistre — yon lòt sipèvizè dwe fè l (kat-z-yè)' });
+  }
+  const verificationMethod = String(req.body?.verificationMethod || '');
+  if (!VERIFY_METHODS.includes(verificationMethod)) {
+    return res.status(400).json({ error: 'Metòd verifikasyon pa valab', allowed: VERIFY_METHODS });
+  }
+  const note = String(req.body?.note || '').slice(0, 1000);
+  // Amount re-check against the CURRENT price list: a quote that no longer
+  // matches must never confirm (wrong-amount safety rule).
+  const currentPrice = await specialtiesRepo.priceFor(request.specialty);
+  if (currentPrice === null || currentPrice !== request.amount) {
+    await paymentRequestsRepo.markNeedsReview(request.id, 'amount_mismatch');
+    await ops.recordEvent({ sessionId: session.id, eventType: 'payment_amount_mismatch', actorId: req.user.id, metadata: { requestId: request.id, expected: request.amount, current: currentPrice } });
+    return res.status(409).json({ error: 'Pri espesyalite a chanje depi demann lan — demann lan ale nan revizyon sipèvizè', needsReview: true });
+  }
+  let paymentRow = await paymentsRepo.findByOrderId(request.order_id);
+  if (!paymentRow) {
+    paymentRow = await paymentsRepo.create({ order_id: request.order_id, patient_id: request.patient_id, amount: request.amount, simulated: false });
+  }
+  if (!paymentRow) {
+    return res.status(409).json({ error: 'Peman an deja egziste pou demann sa a' });
+  }
+  if (paymentRow.consultation_id) {
+    return res.status(409).json({ error: 'Peman an deja itilize pou yon lòt konsiltasyon', existing_id: paymentRow.consultation_id });
+  }
+  try {
+    await paymentsRepo.markVerified(paymentRow.id, {
+      transaction_id: request.transaction_ref,
+      verified_amount: request.amount,
+      provider_raw: {
+        manual: true, verificationMethod, verifiedBy: req.user.id,
+        recordedBy: request.transaction_ref_entered_by, note: note || undefined,
+      },
+      simulated: false,
+    });
+  } catch (err) {
+    if (err && err.code === '23505') {
+      // The reference collides with an EXISTING payment row (e.g. a
+      // self-service MonCash payment) — uncertain evidence, supervisor review.
+      await paymentRequestsRepo.markNeedsReview(request.id, 'duplicate_transaction_reference');
+      await ops.recordEvent({ sessionId: session.id, eventType: 'duplicate_transaction_reference', actorId: req.user.id, metadata: { requestId: request.id, scope: 'payments' } });
+      return res.status(409).json({ error: 'Referans sa a deja egziste sou yon lòt peman — demann lan ale nan revizyon sipèvizè', needsReview: true });
+    }
+    throw err;
+  }
+  const verified = await paymentRequestsRepo.markVerifiedManual(request.id, {
+    verifiedBy: req.user.id, verificationMethod,
+  });
+  if (!verified) {
+    return res.status(409).json({ error: 'Demann lan chanje eta pandan verifikasyon an', status: (await paymentRequestsRepo.byId(request.id)).status });
+  }
+  await ops.recordEvent({
+    sessionId: session.id, eventType: 'manual_payment_verified', actorId: req.user.id,
+    metadata: { requestId: request.id, verificationMethod, verifiedAmount: request.amount, currency: request.currency },
+  });
+  if (hub(req)) {
+    hub(req).publishToUser(session.patient_id, { type: 'payment:manual-verified', requestId: request.id, sessionId: session.id });
+    if (session.agent_id) hub(req).publishToUser(session.agent_id, { type: 'agent:session-update', sessionId: session.id, paymentRequestId: request.id, verified: true });
+  }
+  const notifications = require('../notifications/emit');
+  notifications.emit({
+    userId: session.patient_id,
+    eventType: 'payment:manual-verified',
+    idempotencyKey: `payment-request:${request.id}:verified`,
+    ...notifications.COPY.manualPaymentVerified,
+  });
+  return res.status(201).json({ status: 'verified', requestId: request.id, verificationMethod, verifiedAt: verified.verified_at });
+}));
+
+/**
+ * POST .../manual/finalize — the booking step. Only a VERIFIED request may
+ * finalize; the shared agent-assisted booking contract applies (one-active
+ * invariants, payment consumed once, routing, notifications). Idempotent: a
+ * replay after success returns the same consultation.
+ */
+router.post('/agent/sessions/:id/payment-request/manual/finalize', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
+  const session = await loadSessionForAgent(req, res);
+  if (!session) return;
+  const request = await loadManualRequest(session.id, res);
+  if (!request) return;
+  if (request.status === 'paid' && request.consultation_id) {
+    return res.json({ success: true, consultationId: request.consultation_id, replayed: true });
+  }
+  if (request.status !== 'verified') {
+    return res.status(409).json({ error: 'Peman an dwe verifye anvan finalizasyon (kat-z-yè sipèvizè)', status: request.status });
+  }
+  const paymentRow = await paymentsRepo.findByOrderId(request.order_id);
+  if (!paymentRow || paymentRow.status !== 'PAID') {
+    await paymentRequestsRepo.markNeedsReview(request.id, 'verified_payment_row_missing');
+    await ops.recordEvent({ sessionId: session.id, eventType: 'payment_verification_inconsistent', actorId: req.user.id, metadata: { requestId: request.id } });
+    return res.status(409).json({ error: 'Peman verifye a pa jwenn — demann lan ale nan revizyon sipèvizè', needsReview: true });
+  }
+  const patient = await usersRepo.findById(request.patient_id);
+  if (!patient) return res.status(404).json({ error: 'Pasyan pa jwenn' });
+  const booking = await agentBooking.finalizeBookingFromPaymentRequest({
+    request, session, paymentRow, patient, actorId: req.user.id, hub: hub(req),
+  });
+  if (!booking.ok) {
+    return res.status(booking.status).json(booking.body);
+  }
+  await ops.recordEvent({
+    sessionId: session.id, eventType: 'manual_booking_finalized', actorId: req.user.id,
+    metadata: { requestId: request.id, consultationId: booking.consultationId },
+  });
+  return res.status(201).json({ success: true, consultationId: booking.consultationId, replayed: booking.replayed || undefined });
 }));
 
 router.post('/agent/sessions/:id/call/start', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
@@ -450,6 +743,36 @@ router.post('/agent/sessions/:id/complete', authenticate, requireRole(...AGENT_R
   } catch (err) {
     if (err.code === 'invalid_outcome') return res.status(400).json({ error: ' Rezilta pa valab', allowed: lifecycle.OUTCOMES });
     if (err.code === 'invalid_state') return res.status(409).json({ error: 'Sesyon an pa nan yon eta ki ka fini' });
+    throw err;
+  }
+}));
+
+// ─── Handoff (issue #151 §10): atomic transfer, reason required, audit kept ──
+
+router.post('/agent/sessions/:id/handoff', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
+  const session = await loadSessionForAgent(req, res);
+  if (!session) return;
+  try {
+    const result = await lifecycle.transferSession({
+      sessionId: session.id,
+      toAgentId: req.body?.toAgentId ? String(req.body.toAgentId) : null,
+      reason: String(req.body?.reason || ''),
+      hub: hub(req),
+    });
+    return res.json({
+      sessionId: session.id,
+      mode: result.mode,
+      status: result.session.status,
+      toAgentId: result.toAgentId || null,
+      routed: result.routed ? Boolean(result.routed.routed) : false,
+    });
+  } catch (err) {
+    if (err.code === 'reason_required') return res.status(400).json({ error: 'Yon rezon transfè obligatwa' });
+    if (err.code === 'invalid_state') return res.status(409).json({ error: 'Sesyon an pa ka transfere nan eta aktyèl li', status: err.status });
+    if (err.code === 'invalid_target') return res.status(400).json({ error: 'Ajan sib la pa valab oswa pa disponib pou transfè' });
+    if (err.code === 'target_busy') return res.status(409).json({ error: 'Ajan sib la gen yon sesyon aktif deja' });
+    if (err.code === 'target_unavailable') return res.status(409).json({ error: 'Ajan sib la pa dispo kounye a (pasan l nan Available)' });
+    if (err.code === 'conflict') return res.status(409).json({ error: 'Sesyon an chanje pandan transfè a — eseye ankò' });
     throw err;
   }
 }));
@@ -548,6 +871,47 @@ router.get('/agent/dashboard', authenticate, requireRole(...AGENT_ROLES), guard(
       unresolved: stats.unresolved_today || 0,
       avgSessionSeconds: stats.avg_session_seconds || null,
     },
+  });
+}));
+
+// ─── Supervisor payment review (issue #151 §8/§10) ──────────────────────────
+// needs_review: duplicate references, amount mismatches, uncertain evidence.
+// pending_verification: recorded references awaiting the independent
+// four-eyes verification (verify happens on the session endpoint).
+
+function reviewView(r) {
+  return {
+    requestId: r.id,
+    sessionId: r.session_id,
+    sessionStatus: r.session_status,
+    patientId: r.patient_id,
+    patientName: r.patient_name,
+    patientUsername: r.patient_username,
+    agentId: r.session_agent_id,
+    agentName: r.agent_name,
+    specialty: r.specialty,
+    amount: r.amount,
+    currency: r.currency,
+    status: r.status,
+    paymentMethod: r.payment_method,
+    transactionRef: r.transaction_ref,
+    reviewReason: r.review_reason,
+    createdBy: r.created_by,
+    transactionRefEnteredBy: r.transaction_ref_entered_by,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+router.get('/agent/ops/review', authenticate, requireRole(...SUPERVISOR_ROLES), guard(async (req, res) => {
+  const limit = Math.min(parseInt(String(req.query.limit || '50'), 10) || 50, 200);
+  const [needsReview, pendingVerification] = await Promise.all([
+    paymentRequestsRepo.listForReview(['needs_review'], limit),
+    paymentRequestsRepo.listForReview(['pending_verification'], limit),
+  ]);
+  return res.json({
+    needsReview: needsReview.map(reviewView),
+    pendingVerification: pendingVerification.map(reviewView),
   });
 }));
 

@@ -23,6 +23,7 @@ import { useSocket } from "@/lib/ws/socket-context";
 import { ApiError } from "@/lib/api/client";
 import { getMyPaymentRequest, confirmMyPaymentRequest, type MemberPaymentRequest } from "@/lib/api/endpoints";
 import { MemberPaymentModal } from "./MemberPaymentModal";
+import { MemberManualPaymentBanner } from "./MemberManualPaymentBanner";
 
 export function PaymentRequestWatcher() {
   const { token, user } = useAuth();
@@ -92,6 +93,22 @@ export function PaymentRequestWatcher() {
     }
   };
 
+  // Phase 1 manual external MonCash (issue #151): honest, non-interactive
+  // status card — NO popup, NO PIN field; the member authorizes on their own
+  // phone inside MonCash itself. The dismissal is per-request-id like the
+  // popup's: a state change (recorded → verified → paid) re-opens the card.
+  if (request && request.paymentMethod === "manual_external") {
+    const manualState = `${request.id}:${request.status}`;
+    if (manualState !== dismissedId) {
+      return (
+        <MemberManualPaymentBanner
+          request={request}
+          onDismiss={() => setDismissedId(manualState)}
+        />
+      );
+    }
+    return null;
+  }
   if (request?.status === "paid") {
     return <MemberPaymentModal request={request} done onDismiss={() => setRequest(null)} />;
   }

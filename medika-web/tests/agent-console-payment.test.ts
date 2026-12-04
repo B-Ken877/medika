@@ -4,10 +4,11 @@
  * the member's own scheduling experience — the exact /app/consult flow,
  * component for component (same iOS consult column, same card language,
  * same labels, the member's words) — with ONE agent-side difference at the
- * end: instead of paying, the wizard's LAST STEP is a "Voye demann peman an"
- * button that pushes the MonCash-style popup to the MEMBER'S device WITHOUT
- * the call ever dropping → on Pay the consultation is created FOR THE
- * MEMBER, nobody is redirected, and it appears on the member's dashboard.
+ * end: the agent starts a manual external MonCash request. The patient
+ * authorizes privately on their own phone; the transaction reference is
+ * independently verified before the agent finalizes the consultation.
+ * The call stays open, and the booked consultation appears on the member's
+ * dashboard. The old simulated popup remains available only as preserved code.
  *
  * Web suite has no jsdom/RTL: source-contract style (assert the exact
  * strings, paths and structural guarantees in the sources), mirroring
@@ -109,12 +110,15 @@ describe("agent console — review card, then Submit Payment Request as the LAST
     expect(sessionPage).toContain("setReviewed(true)");
   });
 
-  it("the LAST intake step pushes the payment request to the member's device", () => {
-    expect(sessionPage).toContain("Voye demann peman an");
-    expect(sessionPage).toMatch(/agentCreatePaymentRequest\(token!, sessionId!\)/);
-    // The payment happens on the member's phone, not the agent's.
-    expect(sessionPage).toContain("SOU TELEFÒN PAS YAN AN");
-    expect(sessionPage).toContain("Peman an ap louvri sou telefòn pasyan an.");
+  it("the LAST intake step offers only Phase 1 manual external MonCash", () => {
+    expect(sessionPage).toContain("MonCash manyèl (Faz 1) — kòmanse tranzaksyon an deyò");
+    expect(sessionPage).toMatch(/agentCreatePaymentRequest\(token!, sessionId!, "manual_external"\)/);
+    expect(sessionPage).not.toContain("Voye pop-up peman an sou telefòn pasyan an");
+    expect(sessionPage).not.toContain("onClick={requestPayment}");
+    // The legacy member-device popup remains implemented for future use,
+    // but the active agent booking path must not offer it.
+    expect(modal).toContain("Similasyon tès — pa gen vrè lajan k ap deplase.");
+    expect(sessionPage).toContain("Pa mande PIN oswa OTP janm.");
   });
 
   it("while pending: the call MUST stay open (explicit instruction)", () => {
@@ -122,8 +126,11 @@ describe("agent console — review card, then Submit Payment Request as the LAST
     expect(sessionPage).toContain("Pa finis apèl la pandan pwosesis sa a");
     expect(sessionPage).toContain("Anile demann an");
     expect(sessionPage).toMatch(/agentCancelPaymentRequest\(token!, sessionId!\)/);
-    // 5s poll while pending (safety net under the WS events).
-    expect(sessionPage).toMatch(/payReq\?\.status !== "pending"[\s\S]{0,140}5000/);
+    // 5s poll while the payment is money-in-flight — BOTH the member-device
+    // popup ("pending") and the manual external MonCash states (issue #151:
+    // pending_external / pending_verification / verified). Safety net under
+    // the WS events.
+    expect(sessionPage).toMatch(/"pending", "pending_external", "pending_verification", "verified"\]\.includes\(payReq\.status\)[\s\S]{0,180}5000/);
   });
 
   it("on paid: the consultation exists and the member is not redirected", () => {

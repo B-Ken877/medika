@@ -7,9 +7,10 @@
  * Server-side requireRole('agent_supervisor'|'admin') is the real gate.
  */
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useAuth } from "@/lib/auth/context";
 import { ApiError } from "@/lib/api/client";
-import { agentOpsOverview, agentOpsSessions, agentOpsReports } from "@/lib/api/endpoints";
+import { agentOpsOverview, agentOpsSessions, agentOpsReports, agentOpsReview } from "@/lib/api/endpoints";
 
 const PRESENCE_LABEL: Record<string, string> = {
   available: "Dispo", busy: "Sou sesyon", on_break: "Repo",
@@ -21,13 +22,14 @@ export default function AgentOpsPage() {
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof agentOpsOverview>> | null>(null);
   const [sessions, setSessions] = useState<Awaited<ReturnType<typeof agentOpsSessions>> | null>(null);
   const [reports, setReports] = useState<Awaited<ReturnType<typeof agentOpsReports>> | null>(null);
+  const [review, setReview] = useState<Awaited<ReturnType<typeof agentOpsReview>> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!token) return;
     try {
-      const [o, s, r] = await Promise.all([agentOpsOverview(token), agentOpsSessions(token), agentOpsReports(token)]);
-      setOverview(o); setSessions(s); setReports(r); setError(null);
+      const [o, s, r, v] = await Promise.all([agentOpsOverview(token), agentOpsSessions(token), agentOpsReports(token), agentOpsReview(token)]);
+      setOverview(o); setSessions(s); setReports(r); setReview(v); setError(null);
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) setError("Se supervizè ak administratè ki gen aksè a.");
       else if (err instanceof ApiError && err.status !== 401) setError(err.message);
@@ -67,6 +69,46 @@ export default function AgentOpsPage() {
           <div className="stat-card"><span className="stat-value">{m.sessions_waiting ?? 0}</span><span className="stat-label">Pasyan ap tann</span></div>
           <div className="stat-card"><span className="stat-value">{m.callbacks_pending ?? 0}</span><span className="stat-label">Callbacks an tann</span></div>
           <div className="stat-card"><span className="stat-value">{m.sessions_wrapping_up ?? 0}</span><span className="stat-label">Ap ranje dosye</span></div>
+        </div>
+      </section>
+
+      <section className="panel" aria-labelledby="review">
+        <div className="panel-head"><h2 id="review">Revizè peman (MonCash manyèl — Faz 1)</h2></div>
+        <p className="muted small" style={{ padding: "0 16px" }}>
+          Referans ki anrejistre ap tèd verifikasyon endepandan (kat-z-yè), ak dosye ki bloke pou rakonsilyasyon.
+          Ouvri sesyon an pou verifye oswa anile — booking an pa ka finalize san verifikasyon an.
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Estati</th><th>Pasyan</th><th>Ajan</th><th>Montan</th><th>Referans</th><th>Rezòn revizyon</th><th></th></tr></thead>
+            <tbody>
+              {(review?.pendingVerification ?? []).map((row) => (
+                <tr key={row.requestId}>
+                  <td><span className="badge badge-green">tèd verifye</span></td>
+                  <td>{row.patientName}</td>
+                  <td>{row.agentName ?? "—"}</td>
+                  <td>{row.amount} {row.currency}</td>
+                  <td><code>{row.transactionRef ?? "—"}</code></td>
+                  <td>—</td>
+                  <td><Link href={`/app/agent/session/${row.sessionId}`}>Ouvri</Link></td>
+                </tr>
+              ))}
+              {(review?.needsReview ?? []).map((row) => (
+                <tr key={row.requestId}>
+                  <td><span className="badge badge-yellow">revizyon</span></td>
+                  <td>{row.patientName}</td>
+                  <td>{row.agentName ?? "—"}</td>
+                  <td>{row.amount} {row.currency}</td>
+                  <td><code>{row.transactionRef ?? "—"}</code></td>
+                  <td>{row.reviewReason ?? "—"}</td>
+                  <td><Link href={`/app/agent/session/${row.sessionId}`}>Ouvri</Link></td>
+                </tr>
+              ))}
+              {(review?.pendingVerification ?? []).length === 0 && (review?.needsReview ?? []).length === 0 && (
+                <tr><td colSpan={7} className="muted">Pa gen anyen nan ke revizyon an.</td></tr>
+              )}
+            </tbody>
+          </table>
         </div>
       </section>
 

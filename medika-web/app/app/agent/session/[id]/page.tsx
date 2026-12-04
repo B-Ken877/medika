@@ -10,11 +10,10 @@
  * the member's own scheduling experience — the exact /app/consult flow,
  * component for component: the same iOS consult column (.cf, same card
  * language, same labels, same placeholder, the member's words), in the same
- * order (intake → doctor → payment). The ONLY agent-side difference is the
- * last action: instead of paying, the wizard ends with a "Voye demann
- * peman an" button that pushes the MonCash popup to THE MEMBER'S device —
- * and the consultation is created for them the moment they validate it.
- * That payment request is the last step of the intake.
+ * order (intake → doctor → payment). The agent's final step is Phase 1
+ * manual external MonCash: the agent initiates the transaction outside
+ * Medika, the patient authorizes privately on their own phone, and an
+ * independent verifier checks the receiving account before booking.
  *
  * The step shown is DERIVED from server state on every refresh (poll + WS)
  * and switches AUTOMATICALLY — submitting the form advances to the doctor
@@ -39,6 +38,8 @@ import { useSocket } from "@/lib/ws/socket-context";
 import {
   agentSession, agentSessionDoctor, agentSessionNote,
   agentSessionIntake, agentCreatePaymentRequest, agentCancelPaymentRequest,
+  agentRecordManualTransaction, agentVerifyManualTransaction, agentFinalizeManualBooking,
+  agentHandoffSession, agentOpsAgents,
   agentCallStart, agentCallEnd, agentSessionComplete, agentSpecialties, agentDoctors,
   type AgentSessionDetail,
 } from "@/lib/api/endpoints";
@@ -122,12 +123,31 @@ export default function AgentSessionPage() {
   /** Local "go back" override (modify the form / change doctor). Cleared by
    *  any successful action — the server-derived stage then takes over again. */
   const [stageOverride, setStageOverride] = useState<StageKey | null>(null);
+  // Phase 1 manual external MonCash (issue #151): the agent initiates the
+  // transaction offline, then records the reference here. NEVER a PIN/OTP —
+  // the member enters those only on their own phone.
+  const [manualRef, setManualRef] = useState("");
+  const [manualPhone, setManualPhone] = useState("");
+  const [verifyMethod, setVerifyMethod] = useState("receiving_account_history");
+  const [verifyNote, setVerifyNote] = useState("");
+  // Handoff (issue #151 §10): reason required; supervisors can also reassign
+  // directly to a specific agent.
+  const [handoffReason, setHandoffReason] = useState("");
+  const [handoffTarget, setHandoffTarget] = useState("");
+  const [agentsList, setAgentsList] = useState<{ agentId: string; name: string; username: string }[]>([]);
   const audioRef = useRef<AssistAudioSession | null>(null);
   const remoteRef = useRef<HTMLAudioElement | null>(null);
   const intakeHydratedFor = useRef<string | null>(null);
 
   const payReq = detail?.paymentRequest ?? null;
   const chosenDoctorId = detail?.session.chosenDoctorId ?? null;
+  const isSupervisor = user?.role === "agent_supervisor" || user?.role === "admin";
+
+  // Supervisors get the direct-reassign target list for handoffs (§10).
+  useEffect(() => {
+    if (!token || !isSupervisor) return;
+    void agentOpsAgents(token).then((rows) => setAgentsList(rows.filter((a) => a.status === "active"))).catch(() => {});
+  }, [token, isSupervisor]);
 
   const refresh = useCallback(async () => {
     if (!token || !sessionId) return;
@@ -166,11 +186,17 @@ export default function AgentSessionPage() {
     });
   }, [socket, refresh]);
 
-  // While the payment request is pending on the member's device, poll the
-  // session every 5s — the WS event usually wins, this is the safety net
+  // While a payment request is money-in-flight (member paying on their
+  // device, or the manual MonCash reference being recorded/verified), poll
+  // the session every 5s — the WS event usually wins, this is the safety net
   // that keeps the wizard switching steps even if the socket hiccups.
   useEffect(() => {
-    if (payReq?.status !== "pending" || !token) return;
+    const inflight =
+      payReq?.status === "pending" ||
+      payReq?.status === "pending_external" ||
+      payReq?.status === "pending_verification" ||
+      payReq?.status === "verified";
+    if (!inflight || !token) return;
     const t = setInterval(() => { void refresh(); }, 5000);
     return () => clearInterval(t);
   }, [payReq?.status, token, refresh]);
@@ -271,7 +297,38 @@ export default function AgentSessionPage() {
   /** THE FINAL INTAKE STEP: push the payment request to the member's device.
    *  The MonCash popup lands on THEIR phone while the call stays open; when
    *  they validate it, the backend creates the consultation for them. */
-  const requestPayment = () => act(() => agentCreatePaymentRequest(token!, sessionId!));
+  /** Phase 1 manual external MonCash (issue #151): NO popup — the agent
+   *  initiates the MonCash transaction offline from the approved device,
+   *  the member authorizes privately on their own phone, and the reference
+   *  is recorded here afterwards. */
+  const requestManualPayment = () => act(() => agentCreatePaymentRequest(token!, sessionId!, "manual_external"));
+  const recordManual = (e: FormEvent) => {
+    e.preventDefault();
+    if (!manualRef.trim()) return;
+    void act(() => agentRecordManualTransaction(token!, sessionId!, {
+      transactionRef: manualRef.trim(),
+      ...(manualPhone.trim() ? { paidPhone: manualPhone.trim() } : {}),
+    }));
+  };
+  /** Independent supervisor verification (four-eyes: the server refuses the
+   *  agent who recorded the reference). */
+  const verifyManual = () => act(() => agentVerifyManualTransaction(token!, sessionId!, {
+    verificationMethod: verifyMethod,
+    ...(verifyNote.trim() ? { note: verifyNote.trim() } : {}),
+  }));
+  /** The booking step — only the server's VERIFIED verdict unlocks it. */
+  const finalizeManual = () => act(() => agentFinalizeManualBooking(token!, sessionId!));
+
+  /** Handoff (issue #151 §10): queue release for the assigned agent; a
+   *  supervisor may also reassign to a specific agent. Reason required. */
+  const doHandoff = (toAgentId?: string) => act(async () => {
+    const res = await agentHandoffSession(token!, sessionId!, {
+      reason: handoffReason.trim(),
+      ...(toAgentId ? { toAgentId } : {}),
+    });
+    setHandoffReason(""); setHandoffTarget("");
+    if (res.mode === "queue") router.push("/app/agent");
+  });
 
   /** Member-parity back navigation from the review step (issue #31): the
    *  review state resets with the doctor selection. */
@@ -638,29 +695,130 @@ export default function AgentSessionPage() {
                 </div>
               )}
 
-              {/* THE LAST STEP OF THE INTAKE: submit the payment request.
-                  The member pays on their phone; their validation creates the
-                  consultation and auto-advances this wizard to Konfime. */}
+              {/* Phase 1 has ONE active agent payment path: external MonCash.
+                  The legacy member-device simulation remains in its own code
+                  for future use, but is deliberately not offered in this flow. */}
               {reviewed && canRequestPayment && (
-                <button
-                  className="btn btn-primary btn-block btn-lg"
-                  disabled={busy || !amountValid}
-                  onClick={requestPayment}
-                >
-                  <ExternalLink size={17} aria-hidden /> Voye demann peman an — {formatCurrency(amount)}
-                </button>
+                <div className="stack">
+                  <button
+                    className="btn btn-primary btn-block btn-lg"
+                    disabled={busy || !amountValid}
+                    onClick={requestManualPayment}
+                    title="Faz 1: ajan an kòmanse tranzaksyon MonCash lan deyò; pasyan an otorize l sou telefòn pa li."
+                  >
+                    MonCash manyèl (Faz 1) — kòmanse tranzaksyon an deyò · {formatCurrency(amount)}
+                  </button>
+                  <p className="tiny muted text-center">
+                    Pasyan an dwe wè montan egzak la epi otorize peman an sou pwòp telefòn li.
+                    Pa mande PIN oswa OTP janm.
+                  </p>
+                </div>
               )}
 
               {!payReq?.status && reviewed && canRequestPayment && (
                 <p className="muted small" style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                  <ExternalLink size={14} aria-hidden /> Peman an dewoule SOU TELEFÒN PAS YAN AN — pa sou telefòn ou.
+                  <ExternalLink size={14} aria-hidden /> Peman an fèt deyò Medika; pasyan an antre PIN li sèlman nan MonCash sou pwòp telefòn li.
                 </p>
+              )}
+
+              {/* ── Phase 1 manual external MonCash states (issue #151 §7-§8).
+                  The reference is recorded only AFTER the agent independently
+                  checked the approved receiving account; verification is a
+                  SUPERVISOR action (four-eyes, server-enforced). ── */}
+              {payReq?.paymentMethod === "manual_external" && payReq.status === "pending_external" && (
+                <div className="payreq-card pending" role="status">
+                  <strong>MonCash manyèl — demann louvri ({formatCurrency(payReq.amount)} {payReq.currency})</strong>
+                  <p className="muted">
+                    Kòmanse tranzaksyon MonCash lan sou telefòn apwouve a, tann pasyan an otorize l sou telefòn li,
+                    epi verifye kont resepsyon an AVAN w anrejistre referans lan.
+                  </p>
+                  <form className="stack" onSubmit={recordManual}>
+                    <input
+                      className="input" required minLength={6} maxLength={40}
+                      placeholder="Referans transaksyon MonCash (apre verifikasyon an)"
+                      value={manualRef} onChange={(e) => setManualRef(e.target.value)}
+                      autoComplete="off"
+                    />
+                    <input
+                      className="input" placeholder="Telefòn pasyan an ki peye a (opsyonèl)"
+                      value={manualPhone} onChange={(e) => setManualPhone(e.target.value)}
+                      autoComplete="off"
+                    />
+                    <button className="btn btn-primary" type="submit" disabled={busy || !manualRef.trim()}>
+                      Anrejistre referans lan — tann verifikasyon
+                    </button>
+                  </form>
+                  <p className="tiny muted">Pa finis apèl la pandan pwosesis peman an. Pa mande PIN oswa OTP — entèdi.</p>
+                  <div className="btn-row">
+                    <button className="btn btn-sm" disabled={busy}
+                      onClick={() => act(() => agentCancelPaymentRequest(token!, sessionId!))}>
+                      Anile demann an
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {payReq?.status === "pending_verification" && (
+                <div className="payreq-card pending" role="status">
+                  <strong>Referans anrejistre — n ap tann verifikasyon endepandan</strong>
+                  <p className="muted">
+                    Ref: <code>{payReq.transactionRef}</code> — booking an poko konfime.
+                    Yon sipèvizè ki PA te anrejistre referans lan dwe verifye l.
+                  </p>
+                  {isSupervisor ? (
+                    <div className="stack">
+                      <select className="input" value={verifyMethod} onChange={(e) => setVerifyMethod(e.target.value)} aria-label="Metòd verifikasyon">
+                        <option value="receiving_account_history">Istorik kont resepsyon Medika</option>
+                        <option value="moncash_statement">Releve MonCash</option>
+                        <option value="supervisor_reconciliation">Rakonsilyasyon sipèvizè</option>
+                      </select>
+                      <textarea className="input" rows={2} placeholder="Nòt verifikasyon (opsyonèl)" value={verifyNote} onChange={(e) => setVerifyNote(e.target.value)} />
+                      <button className="btn btn-primary" disabled={busy} onClick={verifyManual}>
+                        Verifye peman an (kat-z-yè)
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="muted small">N ap tann yon sipèvizè konfime peman an — pa finis apèl la.</p>
+                  )}
+                </div>
+              )}
+
+              {payReq?.status === "verified" && (
+                <div className="payreq-card paid" role="status">
+                  <strong style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <ShieldCheck size={18} aria-hidden /> Peman verifye — finalise booking an
+                  </strong>
+                  <p className="muted small">
+                    Ref: <code>{payReq.transactionRef}</code> · Verifye: {payReq.verificationMethod}
+                    {payReq.verifiedAt ? ` · ${new Date(payReq.verifiedAt).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}` : ""}
+                  </p>
+                  <button className="btn btn-primary btn-block" disabled={busy} onClick={finalizeManual}>
+                    Kreye konsiltasyon pasyan an kounye a
+                  </button>
+                </div>
+              )}
+
+              {payReq?.status === "needs_review" && (
+                <div className="payreq-card pending" role="alert">
+                  <strong>Demann lan ale nan revizyon sipèvizè</strong>
+                  <p className="muted small">
+                    Rezòn: {payReq.reviewReason ?? "enkèt"} — booking an PA ka finalize jiskaske revizyon an fini.
+                  </p>
+                  {isSupervisor && (
+                    <div className="btn-row">
+                      <button className="btn btn-sm" disabled={busy}
+                        onClick={() => act(() => agentCancelPaymentRequest(token!, sessionId!))}>
+                        Anile apre rakonsilyasyon
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           )}
 
-          {/* ── STEP 4: BOOKED — the member validated; the consultation exists.
-              This is the automatic end of the intake: no extra agent action. ── */}
+          {/* ── STEP 4: BOOKED — payment was independently verified and the
+              agent finalized the consultation. Server state is authoritative. ── */}
           {stage === "booked" && !inWrapUp && (
             <div className="stack cf" style={{ maxWidth: 640, margin: "0 auto", width: "100%" }}>
               <div className="payreq-card paid" role="status">
@@ -691,6 +849,35 @@ export default function AgentSessionPage() {
             <ul className="muted stack">
               {detail.notes.map((n) => <li key={n.id}>{n.content} — {n.agent}</li>)}
             </ul>
+          )}
+
+          {/* ── Handoff (issue #151 §10): reason REQUIRED, atomic transfer.
+              The assigned agent releases the session to the queue; a
+              supervisor may also reassign directly to a specific agent. ── */}
+          {!inWrapUp && s.status === "active" && (
+            <form className="stack handoff" onSubmit={(e) => { e.preventDefault(); if (handoffReason.trim()) { void doHandoff(isSupervisor && handoffTarget ? handoffTarget : undefined); } }}>
+              <label className="label">Transfè sesyon an (rezon obligatwa)</label>
+              <textarea className="input" rows={2} placeholder="Rezon transfè a (egz: fen vak, pwoblèm teknik)" value={handoffReason} onChange={(e) => setHandoffReason(e.target.value)} />
+              <div className="btn-row" style={{ flexWrap: "wrap" }}>
+                <button className="btn" type="button" disabled={busy || !handoffReason.trim()}
+                  onClick={() => void doHandoff()}>
+                  Transfè bay ke a
+                </button>
+                {isSupervisor && agentsList.length > 0 && (
+                  <>
+                    <select className="input" style={{ maxWidth: 220 }} value={handoffTarget} onChange={(e) => setHandoffTarget(e.target.value)} aria-label="Ajan sib">
+                      <option value="">Ajan sib…</option>
+                      {agentsList.filter((a) => a.agentId !== user?.id).map((a) => (
+                        <option key={a.agentId} value={a.agentId}>{a.name} (@{a.username})</option>
+                      ))}
+                    </select>
+                    <button className="btn" type="submit" disabled={busy || !handoffReason.trim() || !handoffTarget}>
+                      Transfè bay ajan an
+                    </button>
+                  </>
+                )}
+              </div>
+            </form>
           )}
 
           {/* ── Wrap-up — explicit, separate from call end ── */}
