@@ -31,13 +31,21 @@ async function mkDoctor(id, username, name, specialty, rating) {
   });
 }
 
-/** Create a consultation through the API (REQUIRE_PAYMENT=false). */
+/** Create a consultation through the AUTHORIZED creation contract (issue
+ *  #156: the patient-role HTTP route is retired). Same repo insert (via the
+ *  repo-level fixture helper) + the same post-commit routing the agent-
+ *  assisted booking (src/agent-assisted-booking.js) performs. Returns the
+ *  routed consultation shaped exactly like the old API response. */
 async function apiCreateConsultation(patientToken, body) {
-  const res = await r.post('/api/consultations')
-    .set('Authorization', `Bearer ${patientToken}`)
-    .send({ description: 'test', urgencyLevel: 'Moyenne', ...body });
-  expect(res.status).toBe(201);
-  return res.body;
+  void patientToken;
+  const row = await h.createConsultationFixture({
+    patientId: users.patient.id,
+    specialty: body.specialtyNeeded || 'Medecine Generale',
+  });
+  const routed = await lifecycle.routeNewConsultation(row, {
+    patientChoiceDoctorId: body.doctorId || null,
+  });
+  return consultationsRepo.consToApi(routed.consultation);
 }
 
 async function offersFor(consultationId) {

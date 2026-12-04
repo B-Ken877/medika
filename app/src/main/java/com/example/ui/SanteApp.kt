@@ -70,7 +70,7 @@ import com.example.ui.screens.PinSetupScreen
 import com.example.ui.screens.PinVerifyScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RegistrationScreen
-import com.example.ui.screens.SymptomIntakeScreen
+import com.example.ui.screens.AgentAssistScreen
 import com.example.R
 import com.example.ui.theme.*
 import android.widget.Toast
@@ -85,14 +85,14 @@ private val PrimaryGreenDark = Color(0xFF0D7A35)
 private val Neutral200 = Color(0xFFE5E7EB)
 private val NavGray = Color(0xFF9E9E9E)
 
-private val screenOrder = listOf("loading", "auth", "register", "pin_setup", "pin_verify", "home", "intake", "chat", "profile", "notifications", "consultation_history", "ticket_list", "ticket_chat", "medical_history", "doctor_notes")
+private val screenOrder = listOf("loading", "auth", "register", "pin_setup", "pin_verify", "home", "assist", "chat", "profile", "notifications", "consultation_history", "ticket_list", "ticket_chat", "medical_history", "doctor_notes")
 
 // Navigation history for back button support
 private val screenBackMap = mapOf(
     "register" to "auth",
     "pin_setup" to "auth",
     "pin_verify" to "auth",
-    "intake" to "home",
+    "assist" to "home",
     "chat" to "home",
     "profile" to "home",
     "notifications" to "home",
@@ -364,7 +364,7 @@ fun SanteApp(
                         viewModel = viewModel,
                         onNavigate = { route ->
                             when (route) {
-                                "intake" -> currentScreen = "intake"
+                                "assist" -> currentScreen = "assist"
                                 "chat" -> currentScreen = "chat"
                                 "profile" -> currentScreen = "profile"
                                 "notifications" -> currentScreen = "notifications"
@@ -393,7 +393,9 @@ fun SanteApp(
                     else -> AuthScreen(viewModel)
                 }
 
-                "intake" -> SymptomIntakeScreen(viewModel = viewModel)
+                // Issue #156: the ONLY booking journey — request a real human
+                // Medika agent; no self-service intake route exists anymore.
+                "assist" -> AgentAssistScreen(viewModel = viewModel, onBack = { currentScreen = "home" })
 
                 "chat" -> ChatScreen(
                     viewModel = viewModel,
@@ -402,7 +404,7 @@ fun SanteApp(
                             "home" -> currentScreen = "home"
                             "profile" -> currentScreen = "profile"
                             "notifications" -> currentScreen = "notifications"
-                            "intake" -> currentScreen = "intake"
+                            "assist" -> currentScreen = "assist"
                         }
                     },
                     onBack = { currentScreen = "home" }
@@ -512,7 +514,8 @@ fun SanteApp(
                 activeConsultationId = activeConsultationId,
                 showNewConsultationButton = !isDoctor,
                 onSelect = { route -> currentScreen = route },
-                onNewConsultation = { currentScreen = "intake" }
+                // Issue #156: the raised + action requests the human agent.
+                onNewConsultation = { currentScreen = "assist" }
             )
         }
 

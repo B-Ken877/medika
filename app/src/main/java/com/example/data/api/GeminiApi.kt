@@ -322,7 +322,75 @@ data class UpdateMedicalHistoryRequest(
 )
 
 
+// ─── Human agent assistance (issue #156 — agent-only booking entry) ────────
+// The patient requests/retrieves a persistent assistance session, waits for a
+// REAL human Medika agent, and the agent runs intake, doctor selection and the
+// Phase 1 MonCash payment on their behalf. No PIN/OTP is ever collected here.
+
+@JsonClass(generateAdapter = true)
+data class AssistRequestInput(
+    val language: String = "ht",
+    val preferredDoctorId: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class AssistStatusDto(
+    val sessionId: String? = null,
+    val status: String = "none",
+    val position: Int? = null,
+    val agentName: String? = null,
+    val agentsAvailable: Int? = null,
+    val existing: Boolean? = null,
+    val createdAt: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class AssistCallbackInput(
+    val phoneNumber: String,
+    val reason: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class AssistCallbackDto(
+    val callbackId: String? = null,
+    val status: String = "none",
+    val phoneNumber: String = "",
+    val phoneVerified: Boolean? = null,
+    val retryCount: Int? = null,
+    val maxRetries: Int? = null,
+    val nextAttemptAt: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class AssistCancelResponse(
+    val status: String = "cancelled"
+)
+
 interface MedikaApiService {
+
+    // ─── Human agent assistance (issue #156) ────────────────────────────
+
+    /** Create-or-retrieve the persistent assistance request (idempotent).
+     *  preferredDoctorId records a doctor-directory PREFERENCE the agent must
+     *  revalidate — never a booking. */
+    @POST("api/assist/requests")
+    suspend fun requestAssistance(@Header("Authorization") token: String, @Body request: AssistRequestInput): AssistStatusDto
+
+    /** Honest current status — the source of truth across refreshes. */
+    @GET("api/assist/requests/current")
+    suspend fun getAssistStatus(@Header("Authorization") token: String): AssistStatusDto
+
+    /** Safe cancel while waiting/connecting (server policy enforced). */
+    @POST("api/assist/requests/current/cancel")
+    suspend fun cancelAssistance(@Header("Authorization") token: String): AssistCancelResponse
+
+    /** Request a callback — the honest alternative when nobody is available. */
+    @POST("api/assist/callbacks")
+    suspend fun requestAssistCallback(@Header("Authorization") token: String, @Body request: AssistCallbackInput): AssistCallbackDto
+
+    /** Current callback (returns {status:"none"} when there is none). */
+    @GET("api/assist/callbacks/current")
+    suspend fun getAssistCallback(@Header("Authorization") token: String): Map<String, Any?>
 
     @POST("api/auth/login")
     suspend fun login(@Body request: LoginRequest): LoginResponse
@@ -339,8 +407,10 @@ interface MedikaApiService {
     @GET("api/consultations/{id}/messages")
     suspend fun getMessages(@Header("Authorization") token: String, @Path("id") consultationId: String): List<ServerMessage>
 
-    @POST("api/consultations")
-    suspend fun createConsultation(@Header("Authorization") token: String, @Body request: CreateConsultationRequest): Map<String, Any?>
+    // POST api/consultations RETIRED (issue #156): the human Medika agent is
+    // the ONLY consultation entry point. Patient booking goes through the
+    // assistance APIs below; the backend independently refuses patient-role
+    // consultation creation, so no client path can bypass the agent flow.
 
     @PUT("api/consultations/{id}/accept")
     suspend fun acceptConsultation(@Header("Authorization") token: String, @Path("id") id: String): Map<String, Any?>

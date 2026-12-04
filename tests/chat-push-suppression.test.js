@@ -100,17 +100,13 @@ describe('chat push suppression matrix', () => {
   let consId; // EN_COURS consultation patient_t1 ↔ doctor_t1
 
   beforeAll(async () => {
-    const created = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({
-        description: ' suppression fixture', specialtyNeeded: 'Medecine Generale',
-        urgencyLevel: 'Moyenne', doctorId: users.doctor.id,
-      });
-    expect(created.status).toBe(201);
-    consId = created.body.id;
-    const accepted = await r.put(`/api/consultations/${consId}/accept`)
-      .set('Authorization', `Bearer ${token.doctor}`);
-    expect(accepted.status).toBe(200);
+    // Issue #156: the patient booking route is retired — insert the accepted
+    // fixture directly via the repo-level helper (same contract the
+    // agent-assisted booking uses); doctor_t1's acceptance is part of it.
+    const row = await h.createConsultationFixture({
+      patientId: users.patient.id, doctorId: users.doctor.id, status: 'EN_COURS',
+    });
+    consId = row.id;
   });
 
   it('OFFLINE recipient → immediate, push-eligible row', async () => {
@@ -222,14 +218,10 @@ describe('chat push suppression matrix', () => {
     // A consultation the doctor is NOT a participant of must be REJECTED
     // silently (no existence leak, no state change). patient2 owns it —
     // issue #60 forbids a second active consultation for patient_t1.
-    const stranger = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${token.patient2}`)
-      .send({
-        description: 'private consult', specialtyNeeded: 'Medecine Generale',
-        urgencyLevel: 'Moyenne',
-      });
-    expect(stranger.status).toBe(201);
-    const strangerId = stranger.body.id;
+    // Issue #156: the patient booking route is retired, so the stranger's
+    // consultation is inserted via the repo-level fixture helper.
+    const stranger = await h.createConsultationFixture({ patientId: users.patient2.id });
+    const strangerId = stranger.id;
     await hub.handleConsultationViewing(
       { id: users.doctor.id }, { consultationId: strangerId }, ws
     );

@@ -192,13 +192,29 @@ async function liveSessionForPatient(patientId) {
   return rows[0] || null;
 }
 
-async function createSession({ id, patientId, source = 'in_app', language = 'ht', callbackId = null, reason = '' }) {
+async function createSession({ id, patientId, source = 'in_app', language = 'ht', callbackId = null, reason = '', requestedDoctorId = null }) {
   const { rows } = await query(
-    `INSERT INTO agent_sessions (id, patient_id, source, language, callback_id, reason, status)
-     VALUES ($1,$2,$3,$4,$5,$6,'waiting') RETURNING *`,
-    [id, patientId, source, language, callbackId, reason],
+    `INSERT INTO agent_sessions (id, patient_id, source, language, callback_id, reason, status, requested_doctor_id)
+     VALUES ($1,$2,$3,$4,$5,$6,'waiting',$7) RETURNING *`,
+    [id, patientId, source, language, callbackId, reason, requestedDoctorId],
   );
   return rows[0];
+}
+
+/**
+ * The patient-requested doctor's directory-facing info (issue #156) — what
+ * the agent needs to REVALIDATE the preference before presenting it:
+ * verification status, current specialty, availability. A preference is
+ * never a booking and never a doctor commitment.
+ */
+async function requestedDoctorFor(session) {
+  if (!session || !session.requested_doctor_id) return null;
+  const { rows } = await query(
+    `SELECT id, name, specialty, verification_status, is_available, hospital
+       FROM users WHERE id = $1 AND role = 'doctor'`,
+    [session.requested_doctor_id],
+  );
+  return rows[0] || null;
 }
 
 async function sessionById(id) {
@@ -567,6 +583,7 @@ module.exports = {
   activeShift, startShift, updateShiftStatus, endShift, startBreak, endBreak,
   upsertPresence, heartbeat, presenceOf, listRoutableAgents, listPresenceOverview, expireStalePresence,
   liveSessionForPatient, createSession, sessionById, updateSession, waitingSessions, patientSummaryForAgent,
+  requestedDoctorFor,
   enqueue, queueEntryFor, waitingQueueSize, queuePosition,
   openOfferFor, createAssignment, acceptAssignment, expireAssignment, declineAssignment, expiredOffers, assignmentStatsForSession,
   openCallbackForPatient, createCallback, callbackById, updateCallback, claimCallback, callbacksForAgent, pendingCallbacks,

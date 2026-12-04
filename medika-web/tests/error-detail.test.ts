@@ -78,7 +78,6 @@ describe("apiFetch carries the backend's user-safe reason on ApiError.detail", (
 // ── Source contracts ─────────────────────────────────────────────────────────
 
 const primitives = readFileSync(resolve(__dirname, "../components/ui/primitives.tsx"), "utf8");
-const consultPage = readFileSync(resolve(__dirname, "../app/app/consult/page.tsx"), "utf8");
 
 describe("ErrorAlert renders the specific backend reason (issue #79)", () => {
   it("reads ApiError.detail and renders it when it differs from the generic text", () => {
@@ -88,22 +87,5 @@ describe("ErrorAlert renders the specific backend reason (issue #79)", () => {
 
   it("keeps the role=alert error surface accessible", () => {
     expect(primitives).toContain('role="alert"');
-  });
-});
-
-describe("post-payment failure state stays honest and recoverable", () => {
-  it("payment-success panel never claims booking success; retry reuses the SAME payment", () => {
-    // The warning explicitly says the request was NOT sent and no second
-    // payment is needed — with the ErrorAlert detail above it, the reason
-    // is now legible (doctor busy / amount / active consultation…).
-    expect(consultPage).toContain("Peman ou a konfime, men nou pa t kapab voye demann lan. Pa pè — ou pa bezwen peye ankò.");
-    expect(consultPage).toContain("Reseye voye demann lan (menm peman an)");
-  });
-
-  it("auto-submits only after a SERVER-verified payment and keeps payment context on failure", () => {
-    expect(consultPage).toContain('if (payState === "done")');
-    expect(consultPage).toContain("void createTheConsultation()");
-    // Failure path keeps orderIdRef so the retry re-uses the same payment.
-    expect(consultPage).toContain("orderId: orderIdRef.current || null");
   });
 });

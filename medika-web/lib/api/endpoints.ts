@@ -755,6 +755,16 @@ export interface AgentSessionDetail {
   };
   // The agent's own "Submit Payment" state; null when none raised yet.
   paymentRequest: AgentPaymentRequestView | null;
+  // The doctor the PATIENT requested from the directory (issue #156) — a
+  // preference the agent must revalidate; never a booking or a commitment.
+  requestedDoctor: {
+    id: string;
+    name: string;
+    specialty: string | null;
+    verificationStatus: string | null;
+    isAvailable: boolean;
+    hospital: string | null;
+  } | null;
   patient: { id: string; name: string; phone: string | null; language?: string } | null;
   events: { type: string; at: string; actor: string | null; metadata?: Record<string, unknown> }[];
   notes: { id: string; content: string; agent: string; at: string }[];
@@ -803,8 +813,19 @@ export interface MemberPaymentRequest {
   expiresAt?: string;
 }
 
-export function requestAssistance(token: string, language = "ht") {
-  return apiFetch<AssistStatus>("/api/assist/requests", { method: "POST", body: { language }, token });
+/** Create-or-retrieve the persistent assistance request (idempotent —
+ *  issue #156: THE consultation entry point). `preferredDoctorId` records a
+ *  doctor-directory PREFERENCE for the agent to revalidate (verification,
+ *  specialty, availability) — never a booking. */
+export function requestAssistance(token: string, options?: { language?: string; preferredDoctorId?: string }) {
+  return apiFetch<AssistStatus>("/api/assist/requests", {
+    method: "POST",
+    body: {
+      language: options?.language ?? "ht",
+      ...(options?.preferredDoctorId ? { preferredDoctorId: options.preferredDoctorId } : {}),
+    },
+    token,
+  });
 }
 
 export function getAssistStatus(token: string, signal?: AbortSignal) {

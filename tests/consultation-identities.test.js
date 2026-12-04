@@ -58,29 +58,23 @@ async function freshPatient(name = 'Pat Ident') {
   return { id, name, token: issueToken({ id, role: 'patient', username, name }) };
 }
 
-async function createConsultation(bearer, extra = {}) {
-  // issue #60: ONE active consultation per doctor — release the doctor's
-  // prior active fixture rows (terminal transition, same reconciliation the
-  // SQL fixture helper performs) so every test can book doctor_t1 again.
-  await db.query(
-    `UPDATE consultations SET status = 'TERMINE', updated_at = now()
-      WHERE status IN ('RECHERCHE_MEDECIN','EN_COURS') AND doctor_id = $1`,
-    [users.doctor.id]
-  );
-  const res = await r.post('/api/consultations')
-    .set('Authorization', `Bearer ${bearer}`)
-    .send({
-      description: 'sentòm tès idantite', specialtyNeeded: 'Medecine Generale',
-      urgencyLevel: 'Moyenne', doctorId: users.doctor.id, ...extra,
-    });
-  expect(res.status).toBe(201);
-  return res.body;
+async function createConsultation(pat, extra = {}) {
+  // Issue #156: the patient booking route is retired — insert via the
+  // repo-level fixture (same contract the agent-assisted booking uses).
+  // The helper also releases the participants' prior active rows (issue #60,
+  // terminal transition) so every test can book doctor_t1 again.
+  return h.createConsultationFixture({
+    patientId: pat.id,
+    patientName: pat.name,
+    doctorId: users.doctor.id,
+    specialty: extra.specialtyNeeded ?? 'Medecine Generale',
+  });
 }
 
 describe('live identity enrichment (list + detail)', () => {
   it('detail serves BOTH participants as live identities; patient sees the doctor specialty', async () => {
     const pat = await freshPatient();
-    const cons = await createConsultation(pat.token);
+    const cons = await createConsultation(pat);
     const detail = await r.get(`/api/consultations/${cons.id}`)
       .set('Authorization', `Bearer ${pat.token}`);
     expect(detail.status).toBe(200);
@@ -98,7 +92,7 @@ describe('live identity enrichment (list + detail)', () => {
 
   it('profile UPDATES reflect immediately (single source of truth, no re-creation)', async () => {
     const pat = await freshPatient('Pat Test Original');
-    const cons = await createConsultation(pat.token);
+    const cons = await createConsultation(pat);
     // Patient renames + uploads a new avatar; doctor updates their name too.
     const upd = await r.put('/api/profile')
       .set('Authorization', `Bearer ${pat.token}`)
@@ -126,7 +120,7 @@ describe('live identity enrichment (list + detail)', () => {
 
   it('list enriches every row; doctor sees patient identity, patient sees doctor identity', async () => {
     const pat = await freshPatient('Pat List');
-    const cons = await createConsultation(pat.token);
+    const cons = await createConsultation(pat);
     const doctorList = await r.get('/api/consultations')
       .set('Authorization', `Bearer ${token.doctor}`);
     const dRow = doctorList.body.find((x) => x.id === cons.id);
@@ -143,14 +137,13 @@ describe('live identity enrichment (list + detail)', () => {
   });
 
   it('unassigned doctor (waiting for routing) → doctor_identity null, patient still enriched', async () => {
-    // A consultation created WITHOUT doctorId — no participant doctor yet.
+    // A consultation created WITHOUT a doctor — no participant doctor yet.
+    // Issue #156: the patient booking route is retired, so the unrouted
+    // fixture is inserted via the repo-level helper (no doctorId).
     const pat = await freshPatient('Pat Ident');
-    const created = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${pat.token}`)
-      .send({ description: 'pa gen doktè', specialtyNeeded: 'Medecine Generale', urgencyLevel: 'Moyenne' });
-    expect(created.status).toBe(201);
+    const created = await h.createConsultationFixture({ patientId: pat.id, patientName: pat.name });
 
-    const detail = await r.get(`/api/consultations/${created.body.id}`)
+    const detail = await r.get(`/api/consultations/${created.id}`)
       .set('Authorization', `Bearer ${pat.token}`);
     expect(detail.body.doctor_id).toBeNull();
     expect(detail.body.doctor_identity).toBeNull();
@@ -161,7 +154,7 @@ describe('live identity enrichment (list + detail)', () => {
 describe('identity privacy', () => {
   it('identities NEVER expose email, phone, biography, license or verification state', async () => {
     const pat = await freshPatient();
-    const cons = await createConsultation(pat.token);
+    const cons = await createConsultation(pat);
     const detail = await r.get(`/api/consultations/${cons.id}`)
       .set('Authorization', `Bearer ${token.doctor}`);
     const blob = JSON.stringify({ p: detail.body.patient_identity, d: detail.body.doctor_identity });
@@ -176,7 +169,7 @@ describe('identity privacy', () => {
 
   it('non-participants cannot read the consultation (existing boundary unchanged)', async () => {
     const pat = await freshPatient();
-    const cons = await createConsultation(pat.token);
+    const cons = await createConsultation(pat);
     const stranger = await r.get(`/api/consultations/${cons.id}`)
       .set('Authorization', `Bearer ${token.patient2}`);
     expect(stranger.body).toBeNull(); // legacy 200-null convention

@@ -5,18 +5,18 @@
  * after a successful (simulated) payment. Root cause (audited, not guessed):
  * two rapid taps on the submit button both passed the STATE-based
  * `submitting` guard (React state updates are async — both clicks saw
- * `false`), producing two POST /api/consultations with the SAME verified
- * payment; the loser hit the payments.consultation_id uniqueness gate and
- * surfaced the generic 409 while the winner HAD created the consultation.
+ * `false`), producing two submissions with the SAME verified payment; the
+ * loser hit the payments.consultation_id uniqueness gate and surfaced the
+ * generic 409 while the winner HAD created the consultation.
  *
- * The fix has two halves:
- *  1. Server: a retry with the SAME verified payment owned by the SAME
- *     patient replays the consultation that payment already bought (200)
- *     instead of a confusing 409 — including the resolve/attach race window.
- *  2. Client: synchronous ref guards close the double-tap race, and the
- *     request auto-submits after payment (covered by web source contracts).
- *
- * This suite proves the SERVER half with real flows and real races.
+ * ISSUE #156 RETARGET: the patient self-service POST /api/consultations is
+ * RETIRED. Replay now lives in the SHARED agent-assisted booking contract
+ * (src/agent-assisted-booking.js) and in the member-device confirm route:
+ * the agent raises the member_device payment request, and the member's
+ * confirm (double-tap, device retry, refresh) replays the consultation the
+ * payment bought. The server half is proven here with real flows and a real
+ * race; the 23505 partial-unique-index referee keeps "at most one
+ * consultation" even when two confirms interleave.
  */
 'use strict';
 
@@ -34,7 +34,17 @@ beforeAll(async () => {
   await h.resetDb();
   users = await h.createFixtureUsers();
   token.patient = await h.loginToken(r, 't.patient');
+  token.patient2 = await h.loginToken(r, 't.patient2');
   token.doctor = await h.loginToken(r, 't.doctor');
+  // Issue #156: an authorized, routable agent workforce is part of the
+  // fixture — payment requests are raised by the agent during a live session.
+  token.agent = await h.loginToken(r, 't.agent');
+  token.admin = await h.loginToken(r, 't.admin');
+  await r.post('/api/agent/ops/agents')
+    .set('Authorization', `Bearer ${token.admin}`).send({ username: 't.agent', employeeRef: 'EMP-40' });
+  await r.post('/api/agent/shift/start').set('Authorization', `Bearer ${token.agent}`);
+  await r.post('/api/agent/presence').set('Authorization', `Bearer ${token.agent}`).send({ availability: 'available' });
+  await r.post('/api/agent/presence/heartbeat').set('Authorization', `Bearer ${token.agent}`).send({});
 });
 
 afterAll(async () => {
@@ -43,126 +53,160 @@ afterAll(async () => {
 
 // Issue #60: the database enforces ONE blocking consultation per patient —
 // each test starts from released slots. Same-payment replay (issue #40)
-// still works: every test here creates its own payment first.
+// still works: every test here creates its own payment request first.
 beforeEach(async () => {
   const { query } = await import('../src/db.js').then((m) => (m.default ?? m));
   await query(`UPDATE consultations SET status = 'TERMINE', updated_at = now()
                 WHERE status IN ('RECHERCHE_MEDECIN','EN_COURS')`);
 });
 
-async function createSimulatedOrder({ patientToken, orderId, amount }) {
-  const res = await r.post('/api/payment/create')
-    .set('Authorization', `Bearer ${patientToken}`)
-    .send({ orderId, amount });
-  expect(res.status).toBe(200);
-  return res.body;
+// ── Agent-assisted flow helpers (issue #156: the only consultation entry) ────
+
+/** Open an ACTIVE assistance session for a patient (agent accepts the call). */
+async function openActiveSession(patientToken) {
+  const reqRes = await r.post('/api/assist/requests')
+    .set('Authorization', `Bearer ${patientToken}`).send({ language: 'ht' });
+  expect(reqRes.status).toBe(201);
+  const sessionId = reqRes.body.sessionId;
+  const queue = await r.get('/api/agent/queue').set('Authorization', `Bearer ${token.agent}`);
+  const offer = queue.body.offers.find((o) => o.sessionId === sessionId);
+  expect(offer).toBeTruthy();
+  const accept = await r.post(`/api/agent/assignments/${offer.assignmentId}/accept`)
+    .set('Authorization', `Bearer ${token.agent}`);
+  expect(accept.body.status).toBe('active');
+  return sessionId;
 }
 
-async function verifySimulatedOrder({ patientToken, orderId }) {
-  const res = await r.post('/api/payment/verify')
-    .set('Authorization', `Bearer ${patientToken}`)
-    .send({ orderId });
-  expect(res.status).toBe(200);
-  return res.body;
+/** Agent fills the intake + specialty (+ optional doctor pick). */
+async function fillIntake(sessionId, specialty = 'Medecine Generale', doctorId = null, description = 'sentòm tès idempotans') {
+  const intake = await r.post(`/api/agent/sessions/${sessionId}/intake`)
+    .set('Authorization', `Bearer ${token.agent}`)
+    .send({ description, urgencyLevel: 'Moyenne', specialty });
+  expect(intake.status).toBe(200);
+  if (doctorId) {
+    const pick = await r.post(`/api/agent/sessions/${sessionId}/doctor`)
+      .set('Authorization', `Bearer ${token.agent}`).send({ doctorId });
+    expect(pick.status).toBe(200);
+  }
+  return intake.body.price;
 }
+
+/** Agent raises the member_device payment request (server-priced). */
+async function raisePaymentRequest(sessionId) {
+  const created = await r.post(`/api/agent/sessions/${sessionId}/payment-request`)
+    .set('Authorization', `Bearer ${token.agent}`).send({});
+  expect(created.status).toBe(201);
+  return created.body;
+}
+
+/** Wrap a session up so the agent is routable again for the next test. */
+async function completeSession(sessionId, outcome = 'consultation_initiated') {
+  await r.post(`/api/agent/sessions/${sessionId}/call/end`)
+    .set('Authorization', `Bearer ${token.agent}`).send({});
+  await r.post(`/api/agent/sessions/${sessionId}/complete`)
+    .set('Authorization', `Bearer ${token.agent}`).send({ outcome });
+}
+
+const PAY_BODY = { phoneNumber: '+509 3700 0000', pin: '1234' };
 
 describe('idempotent consultation submission (issue #40)', () => {
-  it('a double submission with the SAME payment replays the SAME consultation (no 409)', async () => {
-    const orderId = `MC_${Date.now()}_${users.doctor.id}`;
-    await createSimulatedOrder({ patientToken: token.patient, orderId, amount: 750 });
-    const verified = await verifySimulatedOrder({ patientToken: token.patient, orderId });
-    expect(verified.success).toBe(true);
+  const state = {};
 
-    const body = {
-      description: 'sentòm tès idempotans',
-      specialtyNeeded: 'Medecine Generale',
-      urgencyLevel: 'Moyenne',
-      doctorId: users.doctor.id,
-      transactionId: verified.transactionId,
-      orderId,
-      paymentAmount: 750,
-    };
+  it('two racing confirms with the SAME payment request create AT MOST one consultation (no duplicate)', async () => {
+    const sessionId = await openActiveSession(token.patient);
+    await fillIntake(sessionId, 'Medecine Generale', users.doctor.id);
+    const request = await raisePaymentRequest(sessionId);
 
-    // TWO racing submissions with the same payment (the double-tap shape).
+    // TWO racing confirms (the double-tap shape).
     const [a, b] = await Promise.all([
-      r.post('/api/consultations').set('Authorization', `Bearer ${token.patient}`).send(body),
-      r.post('/api/consultations').set('Authorization', `Bearer ${token.patient}`).send(body),
+      r.post(`/api/assist/payment-requests/${request.id}/confirm`)
+        .set('Authorization', `Bearer ${token.patient}`).send(PAY_BODY),
+      r.post(`/api/assist/payment-requests/${request.id}/confirm`)
+        .set('Authorization', `Bearer ${token.patient}`).send(PAY_BODY),
     ]);
 
-    // Exactly one created (201); the other REPLAYS it (200 + payment_replayed)
-    // — never a 409, never a duplicate consultation.
-    const codes = [a.status, b.status].sort();
-    expect(codes).toEqual([200, 201]);
-    const created = a.status === 201 ? a : b;
-    const replayed = a.status === 200 ? a : b;
-    expect(replayed.body.payment_replayed).toBe(true);
-    expect(replayed.body.id).toBe(created.body.id);
+    // Every outcome points at the SAME consultation: a winner (201/200
+    // replay) and a loser that either replays (200/201 + replayed) or gets
+    // the typed 409 carrying the winner's existing_id — never a 500, never
+    // a second consultation.
+    const consultationIds = [];
+    for (const res of [a, b]) {
+      if (res.status === 200 || res.status === 201) {
+        expect(res.body.success).toBe(true);
+        consultationIds.push(res.body.consultationId);
+      } else {
+        expect(res.status).toBe(409);
+        expect(res.body.existing_id).toBeTruthy();
+        consultationIds.push(res.body.existing_id);
+      }
+    }
+    expect(new Set(consultationIds).size).toBe(1);
 
     // Exactly ONE consultation exists for the payment.
     const list = await r.get('/api/consultations').set('Authorization', `Bearer ${token.patient}`);
     const mine = list.body.filter((c) => c.description === 'sentòm tès idempotans');
     expect(mine.length).toBe(1);
+
+    state.sessionId = sessionId;
+    state.requestId = request.id;
+    state.consultationId = consultationIds[0];
+    await completeSession(sessionId);
   });
 
   it('a LATER retry (refresh / back / re-send) also replays instead of erroring', async () => {
-    const orderId = `MC_${Date.now()}_retry_${users.doctor.id}`;
-    await createSimulatedOrder({ patientToken: token.patient, orderId, amount: 750 });
-    const verified = await verifySimulatedOrder({ patientToken: token.patient, orderId });
-
-    const body = {
-      description: 'sentòm tès retry',
-      specialtyNeeded: 'Medecine Generale',
-      urgencyLevel: 'Haute',
-      doctorId: users.doctor.id,
-      transactionId: verified.transactionId,
-      orderId,
-      paymentAmount: 750,
-    };
-    const first = await r.post('/api/consultations').set('Authorization', `Bearer ${token.patient}`).send(body);
-    expect(first.status).toBe(201);
-
-    // The patient refreshes / retries long after — same payment, same patient.
-    const retry = await r.post('/api/consultations').set('Authorization', `Bearer ${token.patient}`).send(body);
+    // The patient retries long after the race settled — same paid request.
+    const retry = await r.post(`/api/assist/payment-requests/${state.requestId}/confirm`)
+      .set('Authorization', `Bearer ${token.patient}`).send(PAY_BODY);
     expect(retry.status).toBe(200);
-    expect(retry.body.id).toBe(first.body.id);
-    expect(retry.body.payment_replayed).toBe(true);
+    expect(retry.body.consultationId).toBe(state.consultationId);
+    expect(retry.body.replayed).toBe(true);
   });
 
-  it('a payment owned by ANOTHER patient is still rejected (no cross-patient replay)', async () => {
-    const orderId = `MC_${Date.now()}_stranger_${users.doctor.id}`;
-    const token2 = await h.loginToken(r, 't.patient2');
-    await createSimulatedOrder({ patientToken: token2, orderId, amount: 750 });
-    const verified = await verifySimulatedOrder({ patientToken: token2, orderId });
+  it('a payment request owned by ANOTHER patient is still rejected (no cross-patient confirm)', async () => {
+    const sessionId = await openActiveSession(token.patient);
+    await fillIntake(sessionId, 'Medecine Generale', users.doctor.id);
+    const request = await raisePaymentRequest(sessionId);
 
-    // The FIRST patient tries to use patient2's payment.
-    const res = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({
-        description: 'esprit',
-        specialtyNeeded: 'Medecine Generale',
-        urgencyLevel: 'Moyenne',
-        doctorId: users.doctor.id,
-        transactionId: verified.transactionId,
-        orderId,
-        paymentAmount: 750,
-      });
-    expect(res.status).toBe(402); // 'Paiement non associe a ce compte' — ownership enforced
+    // patient2 tries to confirm patient1's request.
+    const res = await r.post(`/api/assist/payment-requests/${request.id}/confirm`)
+      .set('Authorization', `Bearer ${token.patient2}`).send(PAY_BODY);
+    expect(res.status).toBe(404); // "Demann peman pa jwenn" — ownership enforced
+
+    await r.post(`/api/agent/sessions/${sessionId}/payment-request/cancel`)
+      .set('Authorization', `Bearer ${token.agent}`);
+    await completeSession(sessionId, 'patient_cancelled');
   });
 
-  it('an UNVERIFIED payment still fails closed (replay is only for verified ones)', async () => {
-    const orderId = `MC_${Date.now()}_unverified_${users.doctor.id}`;
-    await createSimulatedOrder({ patientToken: token.patient, orderId, amount: 750 });
-    // NO verify call — the order exists but is not PAID.
-    const res = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({
-        description: 'san verifikasyon',
-        specialtyNeeded: 'Medecine Generale',
-        urgencyLevel: 'Moyenne',
-        doctorId: users.doctor.id,
-        orderId,
-        paymentAmount: 750,
-      });
-    expect([402, 200]).not.toContain(res.status);
+  it('an UNVERIFIED (non-simulated) payment still fails closed (replay/booking is only for verified ones)', async () => {
+    const sessionId = await openActiveSession(token.patient);
+    await fillIntake(sessionId, 'Medecine Generale', users.doctor.id, 'san verifikasyon');
+    const request = await raisePaymentRequest(sessionId);
+    const detail = await r.get(`/api/agent/sessions/${sessionId}`)
+      .set('Authorization', `Bearer ${token.agent}`);
+    const orderId = detail.body.paymentRequest.orderId;
+
+    // The payments row is NOT verified yet (PENDING) and is stripped of its
+    // simulation flag — exactly the "not a verified test payment" state the
+    // confirm path must refuse.
+    const { query } = await import('../src/db.js').then((m) => (m.default ?? m));
+    await query(`UPDATE payments SET simulated = false WHERE order_id = $1`, [orderId]);
+
+    const res = await r.post(`/api/assist/payment-requests/${request.id}/confirm`)
+      .set('Authorization', `Bearer ${token.patient}`).send(PAY_BODY);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain('peman tès');
+
+    // Nothing was consumed: the row is not PAID, no consultation exists.
+    const { rows } = await query(
+      `SELECT status, consultation_id FROM payments WHERE order_id = $1`, [orderId],
+    );
+    expect(rows[0].status).not.toBe('PAID');
+    expect(rows[0].consultation_id).toBeNull();
+    const list = await r.get('/api/consultations').set('Authorization', `Bearer ${token.patient}`);
+    expect((list.body || []).filter((c) => c.description === 'san verifikasyon').length).toBe(0);
+
+    await r.post(`/api/agent/sessions/${sessionId}/payment-request/cancel`)
+      .set('Authorization', `Bearer ${token.agent}`);
+    await completeSession(sessionId, 'patient_cancelled');
   });
 });

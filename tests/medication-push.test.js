@@ -58,20 +58,16 @@ async function freshPatient() {
   return { id, name: `Pat MPush ${patientSeq}`, token: issueToken({ id, role: 'patient', username, name: `Pat MPush ${patientSeq}` }) };
 }
 
-/** Consultation accepted by doctor_t1 with an ISSUED structured prescription. */
+/** Consultation accepted by doctor_t1 with an ISSUED structured prescription.
+ *  Issue #156: the patient booking route is retired — the accepted fixture is
+ *  inserted via the repo-level helper (same contract the agent-assisted
+ *  booking uses); only the prescription is issued through the doctor route. */
 async function consultationWithPrescription({ patient: pat } = {}) {
   const p = pat || (await freshPatient());
-  const created = await r.post('/api/consultations')
-    .set('Authorization', `Bearer ${p.token}`)
-    .send({
-      description: 'Douleurs abdominales', specialtyNeeded: 'Medecine Generale',
-      urgencyLevel: 'Moyenne', doctorId: users.doctor.id, patientAge: 30,
-    });
-  expect(created.status).toBe(201);
-  const consId = created.body.id;
-  const accepted = await r.put(`/api/consultations/${consId}/accept`)
-    .set('Authorization', `Bearer ${token.doctor}`);
-  expect(accepted.status).toBe(200);
+  const row = await h.createConsultationFixture({
+    patientId: p.id, patientName: p.name, doctorId: users.doctor.id, status: 'EN_COURS',
+  });
+  const consId = row.id;
   const issued = await r.put(`/api/consultations/${consId}/prescription`)
     .set('Authorization', `Bearer ${token.doctor}`)
     .send({ items: ITEMS, general_instructions: 'Repos et hydratation.' });
@@ -339,10 +335,67 @@ describe('medication lifecycle → push-eligible notification records', () => {
 });
 
 describe('dispatcher delivers medication rows like consultation rows', () => {
+  /** Issue #156: the retired patient route was the source of the consultation
+   *  creation rows (submitted/offer). Create this test's consultation through
+   *  the AUTHORIZED agent-assisted booking contract
+   *  (src/agent-assisted-booking.js) so the same real outbox rows exist and
+   *  the dispatcher assertions below stay unchanged. */
+  async function bookedConsultation(pat) {
+    const specialtiesRepo = await import('../src/repos/specialties.js').then((m) => m.default ?? m);
+    const paymentRequestsRepo = await import('../src/repos/agent-payment-requests.js').then((m) => m.default ?? m);
+    const paymentsRepo = await import('../src/repos/payments.js').then((m) => m.default ?? m);
+    const usersRepo = await import('../src/repos/users.js').then((m) => m.default ?? m);
+    const ops = await import('../src/repos/agent-ops.js').then((m) => m.default ?? m);
+    const agentBooking = await import('../src/agent-assisted-booking.js').then((m) => m.default ?? m);
+
+    // Release doctor_t1's prior blocking fixture rows (issue #60, terminal
+    // transition — same reconciliation the repo-level fixture helper performs)
+    // so the booking's patient-choice routing can offer to them.
+    await db.query(
+      `UPDATE consultations SET status = 'TERMINE', updated_at = now()
+        WHERE doctor_id = $1 AND status IN ('RECHERCHE_MEDECIN','EN_COURS')`,
+      [users.doctor.id]
+    );
+    const price = await specialtiesRepo.priceFor('Medecine Generale');
+    const orderId = `MPUSH_BOOKED_${pat.id}`;
+    await h.createPaidPaymentFixture({ patientId: pat.id, orderId, amount: price });
+    const session = await ops.createSession({ id: `sess_mpush_${pat.id}`, patientId: pat.id });
+    const request = await paymentRequestsRepo.create({
+      id: `apr_mpush_${pat.id}`,
+      sessionId: session.id,
+      patientId: pat.id,
+      doctorId: users.doctor.id,
+      specialty: 'Medecine Generale',
+      amount: price,
+      orderId,
+      createdBy: users.agent.id,
+    });
+    const booking = await agentBooking.finalizeBookingFromPaymentRequest({
+      request,
+      session,
+      paymentRow: await paymentsRepo.findByOrderId(orderId),
+      patient: await usersRepo.findById(pat.id),
+      actorId: users.agent.id,
+      hub: null,
+    });
+    expect(booking.ok).toBe(true);
+    return booking.consultationId;
+  }
+
   it('ONE dispatcher run delivers medication AND consultation rows (no event-type filtering)', async () => {
     // Recipients subscribed: doctor (consultation:offer), patient, admin.
     await subscribe(await h.loginToken(r, 't.doctor'));
-    const { consId, patient } = await consultationWithPrescription();
+    const pat = await freshPatient();
+    const consId = await bookedConsultation(pat);
+    // The offer holder accepts (real flow) so the prescription can be issued.
+    const accepted = await r.put(`/api/consultations/${consId}/accept`)
+      .set('Authorization', `Bearer ${token.doctor}`);
+    expect(accepted.status).toBe(200);
+    const issued = await r.put(`/api/consultations/${consId}/prescription`)
+      .set('Authorization', `Bearer ${token.doctor}`)
+      .send({ items: ITEMS, general_instructions: 'Repos et hydratation.' });
+    expect(issued.status).toBe(200);
+    const patient = { id: pat.id, token: pat.token };
     await subscribe(patient.token);
     await subscribe(await h.loginToken(r, 't.admin'));
     const created = await createOrder(patient, consId);

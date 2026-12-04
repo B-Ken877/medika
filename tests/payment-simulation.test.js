@@ -36,6 +36,16 @@ beforeAll(async () => {
   users = await h.createFixtureUsers();
   token.patient = await h.loginToken(r, 't.patient');
   token.doctor = await h.loginToken(r, 't.doctor');
+  // Issue #156: consultation creation is AGENT-ASSISTED ONLY — the reworked
+  // workflow describe drives the member-device confirm path, so an
+  // authorized, routable agent workforce is part of the fixture.
+  token.agent = await h.loginToken(r, 't.agent');
+  token.admin = await h.loginToken(r, 't.admin');
+  await r.post('/api/agent/ops/agents')
+    .set('Authorization', `Bearer ${token.admin}`).send({ username: 't.agent', employeeRef: 'EMP-11' });
+  await r.post('/api/agent/shift/start').set('Authorization', `Bearer ${token.agent}`);
+  await r.post('/api/agent/presence').set('Authorization', `Bearer ${token.agent}`).send({ availability: 'available' });
+  await r.post('/api/agent/presence/heartbeat').set('Authorization', `Bearer ${token.agent}`).send({});
 });
 
 afterAll(async () => {
@@ -122,69 +132,115 @@ describe('simulated create + verify (no MonCash call)', () => {
   });
 });
 
+// ── Agent-assisted flow helpers (issue #156: the only consultation entry) ────
+
+/** Open an ACTIVE assistance session for a patient (agent accepts the call). */
+async function openActiveSession(patientToken) {
+  const reqRes = await r.post('/api/assist/requests')
+    .set('Authorization', `Bearer ${patientToken}`).send({ language: 'ht' });
+  expect(reqRes.status).toBe(201);
+  const sessionId = reqRes.body.sessionId;
+  const queue = await r.get('/api/agent/queue').set('Authorization', `Bearer ${token.agent}`);
+  const offer = queue.body.offers.find((o) => o.sessionId === sessionId);
+  expect(offer).toBeTruthy();
+  const accept = await r.post(`/api/agent/assignments/${offer.assignmentId}/accept`)
+    .set('Authorization', `Bearer ${token.agent}`);
+  expect(accept.body.status).toBe('active');
+  return sessionId;
+}
+
+/** Agent fills the intake + specialty (+ optional doctor pick). */
+async function fillIntake(sessionId, specialty = 'Medecine Generale', doctorId = null) {
+  const intake = await r.post(`/api/agent/sessions/${sessionId}/intake`)
+    .set('Authorization', `Bearer ${token.agent}`)
+    .send({ description: 'tèt fè mal depi de jou', urgencyLevel: 'Moyenne', specialty });
+  expect(intake.status).toBe(200);
+  if (doctorId) {
+    const pick = await r.post(`/api/agent/sessions/${sessionId}/doctor`)
+      .set('Authorization', `Bearer ${token.agent}`).send({ doctorId });
+    expect(pick.status).toBe(200);
+  }
+  return intake.body.price;
+}
+
+/** Wrap a session up so the agent is routable again for the next test. */
+async function completeSession(sessionId, outcome = 'consultation_initiated') {
+  await r.post(`/api/agent/sessions/${sessionId}/call/end`)
+    .set('Authorization', `Bearer ${token.agent}`).send({});
+  await r.post(`/api/agent/sessions/${sessionId}/complete`)
+    .set('Authorization', `Bearer ${token.agent}`).send({ outcome });
+}
+
+// ISSUE #156 RETARGET: the full patient → doctor journey now runs through the
+// agent-assisted flow (agent raises the member_device request from the
+// agent-captured intake; the member confirms the simulated MonCash popup on
+// their own device; the shared booking contract creates the consultation for
+// the member). The retired patient self-service route can no longer be the
+// pathway, and replay is the confirm route's idempotent answer.
 describe('complete patient → doctor workflow with a simulated payment', () => {
-  it('creates the consultation through the existing pathway and the doctor can see it', async () => {
-    const orderId = 'MC_flow_1';
-    // 1. Simulated create + verify (what "Simile peman an" does in the web UI).
-    await r.post('/api/payment/create').set('Authorization', `Bearer ${token.patient}`).send({ orderId, amount: 750 });
-    const verified = await r.post('/api/payment/verify').set('Authorization', `Bearer ${token.patient}`).send({ orderId });
-    expect(verified.body.success).toBe(true);
-    const txId = verified.body.transactionId;
+  const state = {};
 
-    // 2. Consultation creation through the EXISTING endpoint + contract.
-    const res = await r.post('/api/consultations')
+  it('creates the consultation through the AGENT flow and the doctor can see it', async () => {
+    const sessionId = await openActiveSession(token.patient);
+    const price = await fillIntake(sessionId, 'Medecine Generale', users.doctor.id);
+    const created = await r.post(`/api/agent/sessions/${sessionId}/payment-request`)
+      .set('Authorization', `Bearer ${token.agent}`).send({});
+    expect(created.status).toBe(201);
+    expect(created.body.amount).toBe(price); // server-derived specialty price
+
+    const detailBefore = await r.get(`/api/agent/sessions/${sessionId}`)
+      .set('Authorization', `Bearer ${token.agent}`);
+    const orderId = detailBefore.body.paymentRequest.orderId;
+
+    const confirm = await r.post(`/api/assist/payment-requests/${created.body.id}/confirm`)
       .set('Authorization', `Bearer ${token.patient}`)
-      .send({
-        description: 'tèt fè mal depi de jou',
-        specialtyNeeded: 'Medecine Generale',
-        urgencyLevel: 'Moyenne',
-        doctorId: users.doctor.id,
-        transactionId: txId,
-        paymentAmount: 750,
-        orderId,
-      });
-    expect(res.status).toBe(201);
-    expect(res.body.status).toBe('RECHERCHE_MEDECIN'); // valid existing state — not auto-completed
-    const consultationId = res.body.id;
+      .send({ phoneNumber: '+509 3700 0000', pin: '1234' });
+    expect(confirm.status).toBe(201);
+    expect(confirm.body.success).toBe(true);
+    const consultationId = confirm.body.consultationId;
 
-    // 3. The payment is consumed by exactly this consultation, still flagged simulated.
+    // The consultation is a valid existing state — not auto-completed — and
+    // carries the agent-captured intake + the AGENT channel.
+    const cons = await r.get(`/api/consultations/${consultationId}`)
+      .set('Authorization', `Bearer ${token.patient}`);
+    expect(cons.status).toBe(200);
+    expect(cons.body.status).toBe('RECHERCHE_MEDECIN');
+    expect(cons.body.channel).toBe('AGENT');
+    expect(cons.body.doctor_id).toBe(users.doctor.id);
+
+    // The payment is consumed by exactly this consultation, still flagged simulated.
     const paymentsRepo = await import('../src/repos/payments.js').then((m) => m.default ?? m);
     const row = await paymentsRepo.findByOrderId(orderId);
     expect(row.consultation_id).toBe(consultationId);
     expect(row.simulated).toBe(true);
     expect(row.status).toBe('PAID');
 
-    // 4. The doctor sees the consultation through the existing doctor workflow.
+    // The doctor sees the consultation through the existing doctor workflow.
     const docList = await r.get('/api/consultations').set('Authorization', `Bearer ${token.doctor}`);
     expect(docList.status).toBe(200);
     const seen = (docList.body || []).some((c) => c.id === consultationId);
     expect(seen).toBe(true);
+
+    state.requestId = created.body.id;
+    state.consultationId = consultationId;
+    state.description = cons.body.description;
+    await completeSession(sessionId);
   });
 
-  it('replays a repeated submission for the same payment — no duplicate consultations (issue #40)', async () => {
-    // Issue #60: release the slots held by the previous workflow test (the
-    // one-active invariant is DB-enforced; replay semantics stay intact).
-    const { query } = await import('../src/db.js').then((m) => (m.default ?? m));
-    await query(`UPDATE consultations SET status = 'TERMINE', updated_at = now()
-                  WHERE status IN ('RECHERCHE_MEDECIN','EN_COURS')`);
-    const orderId = 'MC_flow_2';
-    await r.post('/api/payment/create').set('Authorization', `Bearer ${token.patient}`).send({ orderId, amount: 750 });
-    await r.post('/api/payment/verify').set('Authorization', `Bearer ${token.patient}`).send({ orderId });
-
-    const first = await r.post('/api/consultations')
+  it('replays a repeated confirm for the same payment — no duplicate consultations (issue #40)', async () => {
+    // Issue #40: the same paid request confirmed again (double-tap / device
+    // retry) is an idempotent REPLAY — the consultation the payment bought is
+    // returned, never a duplicate and never a confusing 409.
+    const again = await r.post(`/api/assist/payment-requests/${state.requestId}/confirm`)
       .set('Authorization', `Bearer ${token.patient}`)
-      .send({ description: 'a', specialtyNeeded: 'Medecine Generale', doctorId: users.doctor.id, orderId });
-    expect(first.status).toBe(201);
+      .send({ phoneNumber: '+509 3700 0000', pin: '1234' });
+    expect(again.status).toBe(200);
+    expect(again.body.replayed).toBe(true);
+    expect(again.body.consultationId).toBe(state.consultationId);
 
-    // Issue #40: the same payment + same patient is an idempotent REPLAY of
-    // the same logical request — the consultation the payment bought is
-    // returned (200), never a duplicate and never a confusing 409.
-    const second = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({ description: 'b', specialtyNeeded: 'Medecine Generale', doctorId: users.doctor.id, orderId });
-    expect(second.status).toBe(200);
-    expect(second.body.id).toBe(first.body.id);
-    expect(second.body.payment_replayed).toBe(true);
+    // Exactly ONE consultation exists for the journey description.
+    const list = await r.get('/api/consultations').set('Authorization', `Bearer ${token.patient}`);
+    expect((list.body || []).filter((c) => c.description === state.description).length).toBe(1);
   });
 
   it('GET /payment/simulated serves the legacy WebView test page', async () => {

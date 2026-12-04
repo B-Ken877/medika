@@ -100,39 +100,34 @@ describe('assisted booking journey (brief #26 journey 1)', () => {
     const pick = await r.post(`/api/agent/sessions/${sessionId}/doctor`)
       .set('Authorization', `Bearer ${token.agent}`).send({ doctorId });
     expect(pick.status).toBe(200);
+
+    // Agent-captured intake on behalf of the member (a member-device payment
+    // request can only be raised on a session with recorded intake).
+    const intake = await r.post(`/api/agent/sessions/${sessionId}/intake`)
+      .set('Authorization', `Bearer ${token.agent}`)
+      .send({ description: 'Rayi nan kè — demann asiste pa ajan', urgencyLevel: 'Moyenne' });
+    expect(intake.status).toBe(200);
   });
 
-  it('13-17. patient pays (simulated) on THEIR device → existing flow creates the consultation', async () => {
-    // The patient runs the EXISTING payment flow (server-provided simulation).
-    const create = await r.post('/api/payment/create')
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({ orderId: 'AGENTA_E2E_1', amount: 1500 });
-    expect(create.status).toBe(200);
-    expect(create.body.simulated).toBe(true);
-    const verify = await r.post('/api/payment/verify')
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({ orderId: 'AGENTA_E2E_1' });
-    expect(verify.body.success).toBe(true);
+  it('13-17. agent raises the member-device payment request → the member confirms on THEIR device → the consultation is created (issue #156 shared contract)', async () => {
+    // The agent submits the payment request from the session — the member's
+    // device receives the simulated MonCash popup.
+    const created = await r.post(`/api/agent/sessions/${sessionId}/payment-request`)
+      .set('Authorization', `Bearer ${token.agent}`).send({});
+    expect(created.status).toBe(201);
+    expect(created.body.status).toBe('pending');
 
-    // The EXISTING authoritative consultation creation consumes the payment.
-    const consult = await r.post('/api/consultations')
+    // The member confirms on THEIR device: the confirm verifies the simulated
+    // payment server-side and books through the shared agent-assisted
+    // contract — the session is linked by the confirm itself (no manual
+    // link-consultation step).
+    const confirm = await r.post(`/api/assist/payment-requests/${created.body.id}/confirm`)
       .set('Authorization', `Bearer ${token.patient}`)
-      .send({
-        description: 'Rayi nan kè — demann asiste pa ajan',
-        specialtyNeeded: 'Cardiologie',
-        urgencyLevel: 'Moyenne',
-        doctorId: users.doctor2.id, // Cardiologie fixture doctor
-        orderId: 'AGENTA_E2E_1',
-      });
-    expect(consult.status).toBe(201);
-    consultationId = consult.body.id;
-
-    // The patient links the consultation back to the assistance session.
-    const link = await r.post(`/api/assist/sessions/${sessionId}/link-consultation`)
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({ consultationId });
-    expect(link.status).toBe(200);
-    expect(link.body.linked).toBe(true);
+      .send({ phoneNumber: '+509 3700 0000', pin: '1234' });
+    expect(confirm.status).toBe(201);
+    expect(confirm.body.success).toBe(true);
+    consultationId = confirm.body.consultationId;
+    expect(consultationId).toBeTruthy();
   });
 
   it('the agent sees the AUTHORITATIVE request state (awaiting doctor)', async () => {

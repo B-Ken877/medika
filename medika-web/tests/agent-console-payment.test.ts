@@ -130,7 +130,7 @@ describe("agent console — review card, then Submit Payment Request as the LAST
     // popup ("pending") and the manual external MonCash states (issue #151:
     // pending_external / pending_verification / verified). Safety net under
     // the WS events.
-    expect(sessionPage).toMatch(/"pending", "pending_external", "pending_verification", "verified"\]\.includes\(payReq\.status\)[\s\S]{0,180}5000/);
+    expect(sessionPage).toMatch(/const inflight =[\s\S]{0,220}payReq\?\.status === "verified";[\s\S]{0,120}5000/);
   });
 
   it("on paid: the consultation exists and the member is not redirected", () => {
