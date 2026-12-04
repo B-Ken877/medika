@@ -191,7 +191,11 @@ export default function AgentSessionPage() {
   // the session every 5s — the WS event usually wins, this is the safety net
   // that keeps the wizard switching steps even if the socket hiccups.
   useEffect(() => {
-    const inflight = payReq && ["pending", "pending_external", "pending_verification", "verified"].includes(payReq.status);
+    const inflight =
+      payReq?.status === "pending" ||
+      payReq?.status === "pending_external" ||
+      payReq?.status === "pending_verification" ||
+      payReq?.status === "verified";
     if (!inflight || !token) return;
     const t = setInterval(() => { void refresh(); }, 5000);
     return () => clearInterval(t);
