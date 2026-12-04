@@ -163,3 +163,29 @@ Residual uncertainty (unchanged from §6/§9): the rehearsal proves the chain he
 3. If production has NOT yet self-healed: no manual action is strictly required — the next deploy applies the same sequence rehearsed in §13. If manual control is preferred (owner's call, per the §2 approval gate): `DATABASE_URL=… npm run migrate` applies exactly the lane-A sequence; rehearsal evidence says zero failures are expected.
 4. Post-repair: re-run Q3–Q5 (expected: 18 rows in schema_migrations; 43 public tables; the §13 object/constraint list), then endpoint smoke tests (unread notifications, delivery-zones, prescription retrieval, medication order, one-active guard) and confirm Vercel runtime logs no longer show the E1–E5 failures.
 5. Note for review: the observed 006-anomaly (§6) remains explained only after Q3's `applied_at` timestamps — no longer a repair blocker (order-independence proven in rehearsal), but still required for the incident record.
+
+---
+
+## 15. Live read-only follow-up (2026-12-04)
+
+The historical production observation in §2/§13 was rechecked against the Vercel-linked Medika Neon project. This section supersedes the older “exactly {001, 002, 003, 006}” statement as the **current** database state; the older state remains the incident's original observation.
+
+### Identity evidence
+
+- Vercel project: `medika` (Git-linked to `B-Ken877/medika`).
+- Matching Neon project: `floral-tooth-20370420`; production branch: `main` (`br-nameless-shadow-b88w9dmn`).
+- The same Neon project contains Vercel-created preview branches named `preview/feat/issue-151-manual-moncash-phase1` and `preview/docs/issue-106-audit-update`, both parented to `main`. Its schema contains the Medika contact-center, consultations, prescriptions, medication and payment tables (43 public base tables). This is strong linkage evidence for the Vercel production database.
+- Vercel's `DATABASE_NEON_PROJECT_ID` environment entry is an integration-store secret and the Vercel API does not expose its value; therefore a direct string comparison against the Neon project ID could not be made. No database credentials were read or disclosed.
+
+### Current production-branch catalog (read-only)
+
+- `schema_migrations` contains **001–017**. The original 006 ordering anomaly remains visible: 006 was applied on 2026-10-28, before 004/005 on 2026-11-09. Migrations 007–017 are recorded; **018 is not yet applied**.
+- Public base-table count: **43**, matching the rehearsed full schema.
+- Q4 pre-flight: the expected pre-018 CHECK constraint names are present, including `consultations_status_check`, `users_role_check`, `medication_orders_status_check`, `medication_order_events_event_type_check`, `medication_payments_status_check`, and `agent_payment_requests_status_check`. The two 018-only constraints (`agent_payment_requests_four_eyes_check` and `agent_payment_requests_verification_method_check`) are absent, as expected before 018.
+- Q5: all five consultation lifecycle columns (`offer_deadline`, `accepted_at`, `expires_at`, `reroute_after`, `close_reason`) are present. The old §9 expectation of zero rows was based on the original pre-repair state and is now obsolete.
+- The 018-only `transaction_ref` column and `uq_agent_payment_transaction_ref` index are absent, as expected before this PR is deployed.
+
+### Deployment verification limitation
+
+Vercel runtime-log retrieval on the current Hobby plan rejected the requested 60-minute query because that retention window is not available. Therefore this audit does **not** claim to have verified `[auto-migrate] applied` log lines. The database catalog itself confirms that production has already advanced through 017. After merging PR #152, verify that 018 appears in `schema_migrations`, that its new columns/constraints/index exist, and run the post-deploy endpoint smoke tests. Do not manually execute 018 if the cold-start auto-migration has already recorded it.
+
