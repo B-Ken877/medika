@@ -104,6 +104,14 @@ dependencies {
     // Version pinned to match the transitive version pulled by the UIKit above.
     implementation("im.zego:zim:2.29.0")
 
+    // ZEGOCLOUD Express Audio SDK — the in-app AGENT ASSISTANCE call
+    // (patient-side mic-only room). Same provider + same server-issued token
+    // as the web assist call (medika-web lib/call/assist-audio.ts), so a web
+    // agent and an Android patient share one room. Audio-only by design: the
+    // doctor-consultation calling stack (Agora / ZegoUIKit invitations) is
+    // untouched. Version verified live on maven.zego.im (already configured).
+    implementation("im.zego:express-audio:3.25.0")
+
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")

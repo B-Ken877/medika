@@ -8,11 +8,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.api.*
 import com.example.data.db.*
 import com.example.data.repository.SanteRepository
+import com.example.data.zego.AssistAudioManager
 import com.example.data.zego.ZegoCallManager
 import com.example.data.zego.ZegoChatManager
 import com.example.data.zego.ZimIncomingMessage
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -128,6 +130,21 @@ class SanteViewModel(
 
     private val _assistCallback = MutableStateFlow<Map<String, Any?>?>(null)
     val assistCallback: StateFlow<Map<String, Any?>?> = _assistCallback.asStateFlow()
+
+    // ─── In-app assistance call state (direct calling) ───
+    // idle → connecting → live; "permission" when RECORD_AUDIO must be
+    // granted first; "failed" with an inline retry. The stage resets to idle
+    // on wrap-up/cancel — audio is always released.
+    private val _assistCallStage = MutableStateFlow("idle")
+    val assistCallStage: StateFlow<String> = _assistCallStage.asStateFlow()
+    private val _assistCallSeconds = MutableStateFlow(0)
+    val assistCallSeconds: StateFlow<Int> = _assistCallSeconds.asStateFlow()
+    private val _assistMicOn = MutableStateFlow(true)
+    val assistMicOn: StateFlow<Boolean> = _assistMicOn.asStateFlow()
+    private val _assistNeedsMicPermission = MutableStateFlow(false)
+    val assistNeedsMicPermission: StateFlow<Boolean> = _assistNeedsMicPermission.asStateFlow()
+    private var assistAutoJoinedFor: String? = null
+    private var assistCallTicker: Job? = null
 
     private val _activeCall = MutableStateFlow<CallSession?>(null)
     val activeCall: StateFlow<CallSession?> = _activeCall.asStateFlow()
@@ -1647,6 +1664,7 @@ class SanteViewModel(
                 val token = authToken ?: throw Exception("Not authenticated")
                 _assistStatus.value = MedikaNetwork.api.getAssistStatus(token)
                 _assistCallback.value = MedikaNetwork.api.getAssistCallback(token)
+                maybeAutoJoinAssistCall()
                 onResult(true)
             } catch (e: Exception) {
                 onResult(false)
@@ -1661,6 +1679,11 @@ class SanteViewModel(
             try {
                 val token = authToken ?: throw Exception("Not authenticated")
                 MedikaNetwork.api.cancelAssistance(token)
+                // Cancelling releases any audio that auto-joined mid-connect.
+                AssistAudioManager.release()
+                stopAssistCallTicker()
+                _assistCallStage.value = "idle"
+                assistAutoJoinedFor = null
                 refreshAgentAssistStatus()
                 onResult(true)
             } catch (e: Exception) {
@@ -1693,6 +1716,115 @@ class SanteViewModel(
 
     fun clearAssistError() {
         _assistError.value = null
+    }
+
+    // ─── In-app assistance call (direct calling) ─────────────────────────
+
+    /** Auto-join the audio room the moment the agent accepts (status →
+     *  "connected"), from any poll/resume. The per-session guard makes
+     *  rerenders, polls and reconnects never re-fetch a call token. */
+    private fun maybeAutoJoinAssistCall() {
+        val status = _assistStatus.value ?: return
+        val sid = status.sessionId
+        if (status.status == "connected" && sid != null) {
+            if (assistAutoJoinedFor == sid || AssistAudioManager.isLive()) return
+            startAssistCall(auto = true)
+        } else if (status.status == "wrap_up" || status.status == "none") {
+            if (AssistAudioManager.isLive()) {
+                AssistAudioManager.release()
+                stopAssistCallTicker()
+                _assistCallStage.value = "idle"
+            }
+        }
+    }
+
+    /** Fetch ONE call token and join the mic-only Zego room (same grant and
+     *  room naming as the web assist call — agent and patient share a room). */
+    fun startAssistCall(auto: Boolean = false) {
+        val sid = _assistStatus.value?.sessionId ?: return
+        if (AssistAudioManager.isLive()) return
+        if (auto && assistAutoJoinedFor == sid) return
+        assistAutoJoinedFor = sid
+        viewModelScope.launch {
+            try {
+                val token = authToken ?: throw Exception("Not authenticated")
+                val app = getApplication<Application>()
+                if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    _assistNeedsMicPermission.value = true
+                    _assistCallStage.value = "permission"
+                    return@launch
+                }
+                _assistCallStage.value = "connecting"
+                val grant = MedikaNetwork.api.getAssistCallToken(token, sid)
+                val appId = (grant["appId"] as? Number)?.toLong() ?: throw Exception("Koneksyon vokal pa konfigure")
+                val zegoToken = grant["token"] as? String ?: throw Exception("Token apèl la manke")
+                val room = grant["roomName"] as? String ?: "assist_$sid"
+                val ok = AssistAudioManager.connect(
+                    app, appId, zegoToken, room,
+                    currentServerUserId ?: "patient",
+                    onError = { msg -> _assistError.value = msg },
+                )
+                if (ok) {
+                    _assistCallStage.value = "live"
+                    _assistMicOn.value = true
+                    startAssistCallTicker()
+                } else {
+                    _assistCallStage.value = "failed"
+                }
+            } catch (e: Exception) {
+                _assistCallStage.value = "failed"
+                _assistError.value = e.localizedMessage ?: "Koneksyon odyo pa reyisi. Eseye ankò."
+            }
+        }
+    }
+
+    /** RECORD_AUDIO runtime result — resume the call when granted, explain
+     *  how to enable the mic when denied (never a callback form). */
+    fun onAssistMicPermissionsResult(granted: Boolean) {
+        _assistNeedsMicPermission.value = false
+        if (granted) {
+            startAssistCall()
+        } else {
+            _assistCallStage.value = "permission"
+            _assistError.value = "Mikro pa otorize — apèl la bezwen mikro ou pou w ka pale ak ajan an. Ouvri paramèt aplikasyon an → Pèmisyon → Mikro → pèmèt pou Medika, apre sa eseye ankò."
+        }
+    }
+
+    /** Deliberate retry after a failure — may fetch a fresh token. */
+    fun retryAssistCall() {
+        assistAutoJoinedFor = null
+        _assistCallStage.value = "idle"
+        _assistError.value = null
+        startAssistCall()
+    }
+
+    fun toggleAssistMic() {
+        _assistMicOn.value = AssistAudioManager.toggleMic()
+    }
+
+    /** Patient hung up — release audio and record the wrap-up server-side. */
+    fun endAssistCall() {
+        AssistAudioManager.release()
+        stopAssistCallTicker()
+        _assistCallStage.value = "idle"
+        val sid = _assistStatus.value?.sessionId ?: return
+        viewModelScope.launch {
+            try { authToken?.let { MedikaNetwork.api.endAssistCall(it, sid) } } catch (_: Exception) {}
+            refreshAgentAssistStatus()
+        }
+    }
+
+    private fun startAssistCallTicker() {
+        stopAssistCallTicker()
+        _assistCallSeconds.value = 0
+        assistCallTicker = viewModelScope.launch {
+            while (true) { delay(1_000); _assistCallSeconds.value += 1 }
+        }
+    }
+
+    private fun stopAssistCallTicker() {
+        assistCallTicker?.cancel()
+        assistCallTicker = null
     }
 
     fun setActiveConsultation(id: String?) {

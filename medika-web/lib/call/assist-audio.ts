@@ -20,6 +20,9 @@ export interface AssistAudioOptions {
   token: string;
   roomName: string;
   userId: string;
+  /** Fired when the browser's autoplay policy blocks the remote stream —
+   *  the UI may then offer the smallest enable-audio action. */
+  onAutoplayBlocked?: () => void;
 }
 
 interface ZegoStreamLike {
@@ -77,7 +80,10 @@ export class AssistAudioSession {
         const remote = await this.engine.startPlayingStream(s.streamID);
         if (remote && this.remoteEl) {
           this.remoteEl.srcObject = remote;
-          await this.remoteEl.play().catch(() => { /* autoplay policy — the user clicked, so play() is allowed */ });
+          await this.remoteEl.play().catch(() => {
+            // autoplay policy — the UI shows the smallest enable-audio action
+            this.opts.onAutoplayBlocked?.();
+          });
         }
       }
     });
@@ -91,6 +97,18 @@ export class AssistAudioSession {
       !this.micOn,
     );
     return this.micOn;
+  }
+
+  /** Replay the remote stream after an autoplay-policy block (user gesture).
+   *  Returns true when playback resumed. */
+  async resumeRemoteAudio(): Promise<boolean> {
+    if (!this.remoteEl) return false;
+    try {
+      await this.remoteEl.play();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** The ONLY teardown path (brief: disconnect is deliberate). */
