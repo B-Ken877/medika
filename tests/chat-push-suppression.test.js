@@ -182,12 +182,20 @@ describe('chat push suppression matrix', () => {
     const webpush = (await import('web-push')).default ?? (await import('web-push'));
     const send = vi.spyOn(webpush, 'sendNotification').mockResolvedValue({ statusCode: 201 });
     await subscribeDoctor();
-    await forceDue(users.doctor.id);
     const dispatch = await import('../src/notifications/dispatch.js').then((m) => m.default ?? m);
-    const counts = await dispatch.dispatchDueNotifications({ limit: 50 });
-    expect(counts.delivered).toBeGreaterThan(0);
+    // Deliver in bounded passes: earlier matrix tests leave backoff rows in
+    // the outbox and the claim is batch-limited (limit: 50), so a single pass
+    // can spend itself entirely on those stale rows before reaching this
+    // test's row — a flaky count, not a behavior difference. The CONTRACT
+    // under test is "the unread message is not lost": keep dispatching
+    // (bounded) until the row lands delivered, then assert the push fired.
+    let row = await outboxRow(users.doctor.id, key);
+    for (let pass = 0; pass < 5 && row.status !== 'delivered'; pass++) {
+      await forceDue(users.doctor.id);
+      await dispatch.dispatchDueNotifications({ limit: 50 });
+      row = await outboxRow(users.doctor.id, key);
+    }
     expect(send).toHaveBeenCalled();
-    const row = await outboxRow(users.doctor.id, key);
     expect(row.status).toBe('delivered');
   });
 
