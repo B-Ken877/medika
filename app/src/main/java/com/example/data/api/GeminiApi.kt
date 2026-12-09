@@ -392,6 +392,17 @@ interface MedikaApiService {
     @GET("api/assist/callbacks/current")
     suspend fun getAssistCallback(@Header("Authorization") token: String): Map<String, Any?>
 
+    /** In-app assistance call — Zego token for the mic-only room
+     *  `assist_<sessionId>` (same grant + room naming as the web assist call).
+     *  Server-side marks the call started; the caller MUST dedupe (one token
+     *  per session — rerenders/reconnects never re-fetch). */
+    @GET("api/assist/sessions/{id}/call-token")
+    suspend fun getAssistCallToken(@Header("Authorization") token: String, @Path("id") sessionId: String): Map<String, Any?>
+
+    /** Patient hung up / lost — records the wrap-up server-side. */
+    @POST("api/assist/sessions/{id}/call-end")
+    suspend fun endAssistCall(@Header("Authorization") token: String, @Path("id") sessionId: String): Map<String, Any?>
+
     @POST("api/auth/login")
     suspend fun login(@Body request: LoginRequest): LoginResponse
 

@@ -1,14 +1,21 @@
 "use client";
 
 /**
- * Pale ak yon ajan Medika — the patient entry into the HUMAN assistance
- * contact center (brief #6).
+ * Pale ak yon ajan Medika — the DIRECT in-app call experience.
  *
- * Honest states only: the queue position the server reports, the agent's
- * name once connected, a real callback option, and a working cancel.
- * Audio is in-app only (brief #10): the join button appears when the agent
- * accepted; telephone callback transport stays visibly unavailable until a
- * PSTN provider is configured (documented blocker — no simulated calls).
+ * Arriving here IS the request: the page creates-or-retrieves the assistance
+ * request immediately (server-idempotent) and renders the live call screen —
+ * no phone number, no callback form as the default experience. When the
+ * agent accepts, the mic-permission check and the ZEGO audio session start
+ * AUTOMATICALLY (one token fetch per session, guarded against rerenders and
+ * WS reconnects); the only extra actions ever shown are the smallest
+ * permission/enable-audio affordances a browser can legally require — never
+ * a second consultation request. Callback stays a SECONDARY fallback,
+ * collapsed behind a disclosure while waiting, and never blocks the queue.
+ *
+ * Preserved from the previous contract: WebSocket updates + 8s polling
+ * fallback, honest queue position, agent identity, working cancel, ?doctor=
+ * preference (issue #156), agent-only entry (issue #156/#158).
  */
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -23,11 +30,11 @@ import { AssistAudioSession } from "@/lib/call/assist-audio";
 import { useSocket } from "@/lib/ws/socket-context";
 
 const STATUS_LABEL: Record<string, string> = {
-  none: "",
+  none: "N ap konekte w nan keu asistans lan…",
   waiting: "N ap chèche yon ajan ki dispo pou ou…",
-  connecting: "Yon ajan reponn — n ap konekte…",
-  connected: "Ou konekte ak yon ajan Medika",
-  wrap_up: "N ap ranje dosye a — mèsi!",
+  connecting: "Yon ajan reponn — n ap konekte odyo a…",
+  connected: "Ou konekte — apèl la an kous",
+  wrap_up: "Apèl la fin — n ap ranje dosye a — mèsi!",
 };
 
 export default function AssistPage() {
@@ -55,14 +62,24 @@ function AssistScreen() {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [audio, setAudio] = useState<{ roomName: string; token: string; appId: number } | null>(null);
+  const [audio, setAudio] = useState<{ roomName: string } | null>(null);
   const audioRef = useRef<AssistAudioSession | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const [micOn, setMicOn] = useState(true);
   const [callSeconds, setCallSeconds] = useState(0);
-  /** ?doctor= — the patient-requested doctor PREFERENCE (issue #156), from
-   *  the retired /app/consult deep link or the doctor-directory CTA. */
+  // Microphone / audio-session failure states — each has the SMALLEST
+  // possible recovery action, never a callback form or a second request.
+  const [micDenied, setMicDenied] = useState(false);
+  const [micUnavailable, setMicUnavailable] = useState<string | null>(null);
+  const [audioFailed, setAudioFailed] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [cbOpen, setCbOpen] = useState(false);
+  /** ?doctor= — the patient-requested doctor PREFERENCE (issue #156). */
   const doctorParam = searchParams.get("doctor");
   const autoRequested = useRef(false);
+  /** The session id the audio AUTO-START already ran for — rerenders and WS
+   *  reconnects must never re-fetch a call token for the same session. */
+  const autoAudioFor = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!token) return;
@@ -77,25 +94,23 @@ function AssistScreen() {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  // Issue #156: arriving here IS the request. A deep link with ?doctor=
-  // (retired /app/consult redirect or the doctor-directory CTA) creates or
-  // retrieves the assistance request ONCE, carrying the doctor preference —
-  // which the agent revalidates; it is never a booking. The request is
-  // idempotent server-side, so a refresh or repeat visit never duplicates.
+  // Arriving here IS the request (server-idempotent — a refresh or repeat
+  // visit never duplicates). The ?doctor= deep link carries the doctor
+  // PREFERENCE (issue #156), which the agent revalidates; never a booking.
   useEffect(() => {
     if (!token || autoRequested.current) return;
     autoRequested.current = true;
-    if (!doctorParam) return;
     void (async () => {
       try {
-        setStatus(await requestAssistance(token, { preferredDoctorId: doctorParam }));
+        setStatus(await requestAssistance(token, doctorParam ? { preferredDoctorId: doctorParam } : undefined));
         setCallback(await getCurrentCallback(token));
       } catch (err) {
         if (err instanceof ApiError && err.status !== 401) setError(err.message);
       }
     })();
   }, [token, doctorParam]);
-  // Poll while waiting — WS events (assist:queued/connected) make it instant
+
+  // Poll while the request is live — WS events (assist:*) make it instant
   // when they arrive; the poll guarantees convergence (brief #7 realtime).
   useEffect(() => {
     if (!token || !status || ["none", "wrap_up"].includes(status.status)) return;
@@ -105,11 +120,22 @@ function AssistScreen() {
 
   useEffect(() => {
     if (!socket) return;
-    return socket.onEvent((event: { type?: string; sessionId?: string }) => {
-      const type = (event as { type?: string }).type;
+    return socket.onEvent((event: { type?: string }) => {
+      const type = event.type;
       if (type && type.startsWith("assist:")) void refresh();
     });
   }, [socket, refresh]);
+
+  // AUTO-CONNECT: the moment the agent accepts (status → connected), fetch
+  // ONE call token and establish the audio session — no second click.
+  useEffect(() => {
+    const sid = status?.sessionId;
+    if (status?.status !== "connected" || !sid || !token) return;
+    if (autoAudioFor.current === sid || audioRef.current) return;
+    autoAudioFor.current = sid;
+    void startAudio();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status?.status, status?.sessionId, token]);
 
   // Call duration ticks only while audio is live.
   useEffect(() => {
@@ -118,17 +144,57 @@ function AssistScreen() {
     return () => clearInterval(t);
   }, [audio]);
 
-  const startAudio = async () => {
-    if (!token || !status?.sessionId || busy) return;
-    setBusy(true); setError(null);
+  // Teardown: wrap-up / cancellation / leaving the screen releases the mic
+  // and the ZEGO engine — audio resources are never leaked mid-navigation.
+  useEffect(() => {
+    if (["wrap_up", "none"].includes(status?.status ?? "none")) {
+      audioRef.current?.disconnect();
+      audioRef.current = null;
+      setAudio(null);
+    }
+  }, [status?.status]);
+  useEffect(() => () => {
+    audioRef.current?.disconnect();
+    audioRef.current = null;
+  }, []);
+
+  /** Explicit mic-permission probe so denial is a KNOWN state with a clear
+   *  recovery path (browser prompts here, exactly at call-entry). */
+  const ensureMicAccess = async (): Promise<boolean> => {
+    setMicDenied(false); setMicUnavailable(null);
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setMicUnavailable("Navigatè sa a pa sipòte odyo nan navigatè — sèvi ak Chrome/Safari resan, oswa aplikasyon Android Medika a.");
+      return false;
+    }
     try {
+      const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
+      probe.getTracks().forEach((t) => t.stop());
+      return true;
+    } catch (err) {
+      const name = (err as DOMException)?.name;
+      if (name === "NotAllowedError" || name === "SecurityError") setMicDenied(true);
+      else if (name === "NotFoundError" || name === "OverconstrainedError")
+        setMicUnavailable("Pa gen mikro sou aparèy sa a — ou ka mande yon callback pou yon ajan rele w.");
+      else setMicUnavailable("Mikro a pa disponib kounye a — eseye ankò.");
+      return false;
+    }
+  };
+
+  const startAudio = async () => {
+    if (!token || !status?.sessionId || busy || audioRef.current) return;
+    setBusy(true); setError(null); setAudioFailed(false);
+    try {
+      if (!(await ensureMicAccess())) return; // micDenied / micUnavailable UI shown
       const t = await getAssistCallToken(token, status.sessionId);
-      const session = new AssistAudioSession({ appId: t.appId, token: t.token, roomName: t.roomName, userId: user?.id ?? "patient" });
+      const session = new AssistAudioSession({ appId: t.appId, token: t.token, roomName: t.roomName, userId: user?.id ?? "patient", onAutoplayBlocked: () => setAudioBlocked(true) });
+      session.attachRemote(remoteAudioRef.current);
       await session.connect();
       audioRef.current = session;
-      setAudio({ roomName: t.roomName, token: t.token, appId: t.appId });
+      setAudio({ roomName: t.roomName });
       setCallSeconds(0);
+      setAudioBlocked(false);
     } catch (err) {
+      setAudioFailed(true);
       setError(err instanceof ApiError ? err.message : "Koneksyon odyo pa reyisi. Eseye ankò.");
     } finally { setBusy(false); }
   };
@@ -146,29 +212,40 @@ function AssistScreen() {
     setMicOn(on);
   };
 
-  const ask = async () => {
-    if (!token || busy) return;
-    setBusy(true); setError(null);
-    try {
-      setStatus(await requestAssistance(token));
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "N pa t kapab voye demann lan.");
-    } finally { setBusy(false); }
+  /** Smallest autoplay-policy recovery: replay the remote stream on the
+   *  user's click — never a form, never a second request. */
+  const enableRemoteAudio = async () => {
+    const ok = await audioRef.current?.resumeRemoteAudio();
+    if (ok) setAudioBlocked(false);
+  };
+
+  const retryAudio = async () => {
+    // A deliberate retry may fetch a fresh token — clear the auto-guard.
+    autoAudioFor.current = null;
+    await startAudio();
   };
 
   const cancel = async () => {
     if (!token || busy) return;
     setBusy(true);
-    try { await cancelAssistance(token); await refresh(); } finally { setBusy(false); }
+    try {
+      await cancelAssistance(token);
+      audioRef.current?.disconnect();
+      audioRef.current = null;
+      setAudio(null);
+      autoAudioFor.current = null;
+      await refresh();
+    } finally { setBusy(false); }
   };
 
+  // SECONDARY fallback only: the queue is live and never requires this.
   const askCallback = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !phone || busy) return;
     setBusy(true); setError(null);
     try {
       setCallback(await requestCallback(token, { phoneNumber: phone, reason: reason || undefined }));
-      setPhone(""); setReason("");
+      setPhone(""); setReason(""); setCbOpen(false);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "N pa t kapab anrejistre callback lan.");
     } finally { setBusy(false); }
@@ -184,6 +261,7 @@ function AssistScreen() {
 
   const st = status?.status ?? "none";
   const dur = `${Math.floor(callSeconds / 60)}:${String(callSeconds % 60).padStart(2, "0")}`;
+  const liveCallback = callback && "callbackId" in callback && !["completed", "cancelled", "failed"].includes(callback.status) ? callback : null;
 
   return (
     <main className="page">
@@ -194,63 +272,82 @@ function AssistScreen() {
 
       {error && <div className="banner banner-error" role="alert">{error}</div>}
 
-      {/* Connect flow */}
-      <section className="panel" aria-labelledby="assist-cta">
-        <div className="panel-head"><h2 id="assist-cta">Asistans dirèk</h2></div>
-        {st === "none" && (
-          <div className="stack">
-            <p className="muted">N ap pran infòmasyon ou, n ap chèche doktè ki koresponn ak bezwen ou, n ap gide w nan peman MonCash la.</p>
-            <button className="btn btn-primary" onClick={ask} disabled={busy}>
-              {busy ? "N ap voye…" : "Mande yon ajan kounye a"}
-            </button>
-          </div>
-        )}
-        {st !== "none" && (
-          <div className="stack">
-            <p className={`status-line ${st === "connected" ? "ok" : "warn"}`} role="status">
-              {STATUS_LABEL[st] ?? st}
-            </p>
-            {status?.agentName && <p><strong>Ajan:</strong> {status.agentName}</p>}
-            {typeof status?.position === "number" && status.position > 0 && (
-              <p className="muted">Pozisyon ou nan keu a: {status.position}</p>
-            )}
+      {/* The in-app call experience — arriving here already put you in the queue. */}
+      <section className="panel call-panel" aria-labelledby="assist-call">
+        <div className="panel-head"><h2 id="assist-call">Apèl la</h2></div>
 
-            {st === "connected" && !audio && (
-              <button className="btn btn-primary" onClick={startAudio} disabled={busy}>
-                {busy ? "N ap konekte odyo…" : "Konekte odyo a"}
-              </button>
-            )}
-            {st === "connected" && audio && (
-              <div className="call-controls">
-                <span className="call-timer">{dur}</span>
-                <button className="btn" onClick={toggleMic}>{micOn ? "Fèmi mikro" : "Louvri mikro"}</button>
-                <button className="btn btn-danger" onClick={hangUp}>Finis apèl la</button>
-              </div>
-            )}
-            {(st === "waiting" || st === "connecting") && (
-              <button className="btn" onClick={cancel} disabled={busy}>Anile demann lan</button>
-            )}
-          </div>
+        {/* Remote voice lives here — attached to the ZEGO session. */}
+        {(st === "connected" || audio) && (
+          <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only-remote-audio" />
         )}
+
+        <div className="call-stage">
+          <p className={`status-line ${st === "connected" ? "ok" : "warn"}`} role="status">
+            {STATUS_LABEL[st] ?? st}
+          </p>
+          {status?.agentName && <p><strong>Ajan:</strong> {status.agentName}</p>}
+          {typeof status?.position === "number" && status.position > 0 && (
+            <p className="muted">Pozisyon ou nan keu a: {status.position}</p>
+          )}
+
+          {/* Connected: live controls */}
+          {st === "connected" && audio && (
+            <div className="call-controls">
+              <span className="call-timer">{dur}</span>
+              <button className="btn" onClick={toggleMic}>{micOn ? "Fèmi mikro" : "Louvri mikro"}</button>
+              {audioBlocked && (
+                <button className="btn btn-primary" onClick={enableRemoteAudio}>Koute apèl la</button>
+              )}
+              <button className="btn btn-danger" onClick={hangUp}>Finis apèl la</button>
+            </div>
+          )}
+
+          {/* Connected but audio still starting / failed: minimal affordances —
+              and the call can ALWAYS be ended, whatever the audio state. */}
+          {st === "connected" && !audio && !micDenied && !micUnavailable && (
+            <div className="stack">
+              {busy && <p className="muted" aria-busy="true">N ap konekte odyo a…</p>}
+              {!busy && audioFailed && (
+                <button className="btn btn-primary" onClick={retryAudio} disabled={busy}>
+                  Rekonekte odyo a
+                </button>
+              )}
+            </div>
+          )}
+          {st === "connected" && !audio && (
+            <button className="btn btn-danger" onClick={hangUp} disabled={busy}>Finis apèl la</button>
+          )}
+
+          {/* Mic permission denied — the smallest legal recovery path */}
+          {micDenied && (
+            <div className="stack" role="alert">
+              <p className="warn-text">
+                Mikro pa otorize — apèl la bezwen mikro ou pou w ka pale ak ajan an.
+                Ouvri paramèt navigatè a (ikon kaden/anfòm nan ba adrès la), pèmèt
+                mikro pou medika, apre sa klike anba a.
+              </p>
+              <button className="btn btn-primary" onClick={retryAudio} disabled={busy}>Eseye ankò</button>
+            </div>
+          )}
+          {micUnavailable && (
+            <div className="stack" role="alert">
+              <p className="warn-text">{micUnavailable}</p>
+              <button className="btn btn-primary" onClick={retryAudio} disabled={busy}>Eseye ankò</button>
+            </div>
+          )}
+
+          {/* Waiting / connecting: cancel stays available, no phone number */}
+          {(st === "waiting" || st === "connecting") && (
+            <button className="btn" onClick={cancel} disabled={busy}>Anile demann lan</button>
+          )}
+        </div>
       </section>
 
-      {/* Callback (brief #8) — the honest alternative to waiting */}
-      <section className="panel" aria-labelledby="assist-cb">
-        <div className="panel-head"><h2 id="assist-cb">Mande yon callback</h2></div>
-        {"callbackId" in (callback ?? {}) && callback && (callback as AssistCallback).status && !["completed", "cancelled", "failed"].includes((callback as AssistCallback).status) ? (
-          <div className="stack">
-            <p><strong>Callback aktif:</strong> {(callback as AssistCallback).phoneNumber}</p>
-            <p className="muted">
-              Estati: {(callback as AssistCallback).status}
-              {typeof (callback as AssistCallback).retryCount === "number" && (
-                <> · Tantativ: {(callback as AssistCallback).retryCount}/{(callback as AssistCallback).maxRetries}</>
-              )}
-            </p>
-            {!((callback as AssistCallback).phoneVerified) && (
-              <p className="muted warn-text">Nimewo a poko verifye — yon ajan ap konfime l avè w.</p>
-            )}
-          </div>
-        ) : (
+      {/* Callback — SECONDARY fallback only (never the default experience,
+          never a prerequisite for the queue). Collapsed while waiting. */}
+      {(st === "waiting" || st === "connecting") && !liveCallback && (
+        <details className="callback-fallback" open={cbOpen} onToggle={(e) => setCbOpen((e.target as HTMLDetailsElement).open)}>
+          <summary>Ou pa vle tann? Mande yon callback — yon ajan prale rele w</summary>
           <form className="stack" onSubmit={askCallback}>
             <label>
               Nimewo pou n rele w
@@ -260,13 +357,31 @@ function AssistScreen() {
               Kisa ou bezwen? (opsyonèl)
               <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Egzanp: m bezwen yon doktè pou tchèk jeneral" />
             </label>
-            <button className="btn btn-primary" type="submit" disabled={busy || phone.length < 5}>
+            <button className="btn" type="submit" disabled={busy || phone.length < 5}>
               Mande callback
             </button>
-            <p className="muted">Yon ajan prale rele w nan fenèt ou chwazi a. Apèl la rive nan aplikasyon an.</p>
           </form>
-        )}
-      </section>
+        </details>
+      )}
+
+      {/* An already-registered callback stays visible (agent-managed). */}
+      {liveCallback && (
+        <section className="panel" aria-labelledby="assist-cb">
+          <div className="panel-head"><h2 id="assist-cb">Callback aktif</h2></div>
+          <div className="stack">
+            <p><strong>Callback aktif:</strong> {liveCallback.phoneNumber}</p>
+            <p className="muted">
+              Estati: {liveCallback.status}
+              {typeof liveCallback.retryCount === "number" && (
+                <> · Tantativ: {liveCallback.retryCount}/{liveCallback.maxRetries}</>
+              )}
+            </p>
+            {!liveCallback.phoneVerified && (
+              <p className="muted warn-text">Nimewo a poko verifye — yon ajan ap konfime l avè w.</p>
+            )}
+          </div>
+        </section>
+      )}
     </main>
   );
 }
