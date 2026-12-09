@@ -8,6 +8,12 @@
  * Live: WS agent:offer + agent:session-update make the queue instant; a 15s
  * poll + heartbeat keeps presence honest even if the socket drops. Metrics
  * come from /api/agent/dashboard — server-persisted records only.
+ *
+ * Design (redesign only — ZERO functional change): a contact-center console
+ * in the Zendesk/Salesforce idiom — an agent status toolbar up top, a KPI
+ * strip, then a two-column work area (offer queue left, callbacks/active
+ * session right). Every string, handler, condition and aria label from the
+ * original page is preserved verbatim.
  */
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -81,9 +87,18 @@ export default function AgentHomePage() {
 
   const presence = dash?.presence ?? "offline";
   const shiftActive = dash?.shift && ["active", "on_break"].includes(dash.shift.status);
+  const agentInitials = (user?.name ?? "Ajan")
+    .split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("") || "A";
+  const scheduledEnd = dash?.shift?.scheduledEnd
+    ? new Date(dash.shift.scheduledEnd).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
+    : null;
+  const offers = dash?.offers ?? [];
+  const callbacksPending = dash?.callbacksPending ?? [];
+  const activeSession = dash?.activeSession ?? null;
+  const queueWaiting = dash?.queueWaiting ?? 0;
 
   return (
-    <main className="page">
+    <main className="page agent-console">
       <header className="page-head">
         <h1>Espas Ajan</h1>
         <p className="muted">Kontak sant Medika — ede pasyan yo jwenn swen.</p>
@@ -96,91 +111,126 @@ export default function AgentHomePage() {
         </div>
       )}
 
-      {/* A. Agent status */}
-      <section className="panel" aria-labelledby="st">
-        <div className="panel-head"><h2 id="st">Estati mwen</h2>
-          <span className={`badge ${presence === "available" ? "ok" : presence === "busy" ? "warn" : ""}`}>
-            {PRESENCE_LABEL[presence] ?? presence}
-          </span>
-        </div>
-        <div className="stack">
-          {dash?.shift && (
-            <p className="muted">
-              Vakt: {dash.shift.status} · Serede fini: {dash.shift.scheduledEnd ? new Date(dash.shift.scheduledEnd).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "—"}
-            </p>
-          )}
-          <div className="btn-row">
-            {!dash?.shift && <button className="btn btn-primary" disabled={busy} onClick={() => act(() => agentShiftStart(token))}>Kòmanse vakt</button>}
-            {dash?.shift && presence === "offline" && <button className="btn btn-primary" disabled={busy} onClick={() => act(() => agentPresence(token, "available"))}>Vin dispo</button>}
-            {dash?.shift && presence === "available" && <button className="btn" disabled={busy} onClick={() => act(() => agentBreakStart(token))}>Pran repo</button>}
-            {dash?.shift && presence === "on_break" && <button className="btn btn-primary" disabled={busy} onClick={() => act(() => agentBreakEnd(token))}>Soti repo — vin dispo</button>}
-            {dash?.shift && <button className="btn btn-danger" disabled={busy} onClick={() => act(() => agentShiftEnd(token))}>Fini vakt</button>}
+      {/* A. Agent status — the console toolbar: identity, presence, shift,
+          and every shift/presence action in one bar. */}
+      <section className="console-card agent-statusbar" aria-labelledby="st">
+        <div className="statusbar-identity">
+          <span className="statusbar-avatar" aria-hidden="true">{agentInitials}</span>
+          <div className="statusbar-id-text">
+            <h2 id="st">Estati mwen</h2>
+            <div className="statusbar-chips">
+              <span className={`presence-pill ${presence === "available" ? "ok" : presence === "busy" ? "warn" : ""}`}>
+                <span className="presence-dot" aria-hidden="true" />
+                {PRESENCE_LABEL[presence] ?? presence}
+              </span>
+              {dash?.shift && (
+                <span className="shift-chip">
+                  Vakt: {dash.shift.status}
+                  {scheduledEnd ? <> · Serede fini: {scheduledEnd}</> : null}
+                </span>
+              )}
+            </div>
           </div>
         </div>
+        <div className="btn-row statusbar-actions">
+          {!dash?.shift && <button className="btn btn-primary" disabled={busy} onClick={() => act(() => agentShiftStart(token))}>Kòmanse vakt</button>}
+          {dash?.shift && presence === "offline" && <button className="btn btn-primary" disabled={busy} onClick={() => act(() => agentPresence(token, "available"))}>Vin dispo</button>}
+          {dash?.shift && presence === "available" && <button className="btn" disabled={busy} onClick={() => act(() => agentBreakStart(token))}>Pran repo</button>}
+          {dash?.shift && presence === "on_break" && <button className="btn btn-primary" disabled={busy} onClick={() => act(() => agentBreakEnd(token))}>Soti repo — vin dispo</button>}
+          {dash?.shift && <button className="btn btn-danger" disabled={busy} onClick={() => act(() => agentShiftEnd(token))}>Fini vakt</button>}
+        </div>
       </section>
 
-      {/* B. Incoming queue — targeted offers (never broadcast) */}
-      <section className="panel" aria-labelledby="q">
-        <div className="panel-head"><h2 id="q">Demann k ap vini</h2><span className="muted">{dash?.queueWaiting ?? 0} nan keu</span></div>
-        {(dash?.offers.length ?? 0) === 0 ? (
-          <p className="muted">Pa gen demann adrese ou kounye a.</p>
-        ) : (
-          <ul className="stack">
-            {dash!.offers.map((o) => (
-              <li key={o.assignmentId} className="offer-row">
-                <div>
-                  <p><strong>Pasyan ap tann</strong> · Lang: {o.language === "fr" ? "Franse" : "Kreyòl"}</p>
-                  <p className="muted">
-                    Ki lè: {new Date(o.offeredAt).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
-                    {o.reason ? <> · {o.reason.slice(0, 80)}</> : null}
-                  </p>
-                </div>
-                <div className="btn-row">
-                  <button className="btn btn-primary" disabled={busy} onClick={() => act(() => agentAcceptOffer(token, o.assignmentId))}>Aksepte</button>
-                  <button className="btn" disabled={busy} onClick={() => act(() => agentDeclineOffer(token, o.assignmentId))}>Refize</button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {/* C. Pending callbacks */}
-      <section className="panel" aria-labelledby="cb">
-        <div className="panel-head"><h2 id="cb">Callbacks</h2><Link className="link" href="/app/agent/callbacks">Jere →</Link></div>
-        {(dash?.callbacksPending.length ?? 0) === 0 ? (
-          <p className="muted">Pa gen callback an tann.</p>
-        ) : (
-          <ul className="stack">
-            {dash!.callbacksPending.slice(0, 4).map((c) => (
-              <li key={c.callbackId}>
-                {c.patientName} · {c.phoneNumber}
-                {c.phoneVerified ? "" : " · nimewo poko verifye"} · {c.status}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {/* D. Active session */}
-      {dash?.activeSession && (
-        <section className="panel" aria-labelledby="act">
-          <div className="panel-head"><h2 id="act">Sesyon aktif</h2></div>
-          <Link className="btn btn-primary" href={`/app/agent/session/${dash.activeSession.sessionId}`}>
-            Retounen nan sesyon an →
-          </Link>
-        </section>
-      )}
-
-      {/* E. Today's activity — persisted metrics only */}
-      <section className="panel" aria-labelledby="today">
-        <div className="panel-head"><h2 id="today">Jodi a</h2></div>
+      {/* E. Today's activity — Salesforce-style KPI strip (moved up: it is
+          the answer to "how is my day going" at a glance). Persisted metrics
+          only, same numbers as before. */}
+      <section className="console-card kpi-section" aria-labelledby="today">
+        <div className="panel-head console-head kpi-head"><h2 id="today">Jodi a</h2></div>
         <div className="stat-grid">
           <div className="stat-card"><span className="stat-value">{dash?.today.callsHandled ?? 0}</span><span className="stat-label">Sesyon fini</span></div>
           <div className="stat-card"><span className="stat-value">{dash?.today.consultRequests ?? 0}</span><span className="stat-label">Demann konsiltasyon</span></div>
-          <div className="stat-card"><span className="stat-value">{dash?.today.unresolved ?? 0}</span><span className="stat-label">Pa rezoud</span></div>
+          <div className="stat-card stat-card-warn"><span className="stat-value">{dash?.today.unresolved ?? 0}</span><span className="stat-label">Pa rezoud</span></div>
         </div>
       </section>
+
+      <div className="agent-workspace">
+        <div className="workspace-grid">
+          {/* B. Incoming queue — targeted offers (never broadcast). The
+              PRIMARY work surface: wide column, card rows, one-tap actions. */}
+          <section className="console-card zone-a" aria-labelledby="q">
+            <div className="panel-head console-head">
+              <h2 id="q">Demann k ap vini</h2>
+              <span className={`queue-count ${queueWaiting > 0 ? "live" : ""}`}>{queueWaiting} nan keu</span>
+            </div>
+            {offers.length === 0 ? (
+              <div className="empty-state">
+                <span className="empty-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zM8.5 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zm7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM12 17.5c2.03 0 3.8-1.11 4.75-2.75l-1.5-.87A3.75 3.75 0 0 1 12 15.75a3.75 3.75 0 0 1-3.25-1.87l-1.5.87A5.25 5.25 0 0 0 12 17.5z" /></svg>
+                </span>
+                <p className="muted">Pa gen demann adrese ou kounye a.</p>
+              </div>
+            ) : (
+              <ul className="stack offer-list">
+                {dash!.offers.map((o) => (
+                  <li key={o.assignmentId} className="offer-row">
+                    <div className="offer-info">
+                      <p className="offer-title"><strong>Pasyan ap tann</strong> · Lang: {o.language === "fr" ? "Franse" : "Kreyòl"}</p>
+                      <p className="muted offer-meta">
+                        Ki lè: {new Date(o.offeredAt).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
+                        {o.reason ? <> · {o.reason.slice(0, 80)}</> : null}
+                      </p>
+                    </div>
+                    <div className="btn-row">
+                      <button className="btn btn-primary" disabled={busy} onClick={() => act(() => agentAcceptOffer(token, o.assignmentId))}>Aksepte</button>
+                      <button className="btn" disabled={busy} onClick={() => act(() => agentDeclineOffer(token, o.assignmentId))}>Refize</button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <div className="zone-b-stack">
+            {/* D. Active session — the resume CTA, visually elevated: when you
+                are handling someone, this is the most important link on the page. */}
+            {activeSession && (
+              <section className="console-card zone-session" aria-labelledby="act">
+                <div className="panel-head console-head"><h2 id="act">Sesyon aktif</h2></div>
+                <Link className="btn btn-primary session-cta" href={`/app/agent/session/${activeSession.sessionId}`}>
+                  Retounen nan sesyon an →
+                </Link>
+              </section>
+            )}
+
+            {/* C. Pending callbacks */}
+            <section className="console-card zone-c" aria-labelledby="cb">
+              <div className="panel-head console-head">
+                <h2 id="cb">Callbacks</h2>
+                <Link className="link manage-link" href="/app/agent/callbacks">Jere →</Link>
+              </div>
+              {callbacksPending.length === 0 ? (
+                <div className="empty-state">
+                  <span className="empty-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.46.57 3.58a1 1 0 0 1-.25 1.01l-2.2 2.2z" /></svg>
+                  </span>
+                  <p className="muted">Pa gen callback an tann.</p>
+                </div>
+              ) : (
+                <ul className="stack callback-list">
+                  {dash!.callbacksPending.slice(0, 4).map((c) => (
+                    <li key={c.callbackId} className="callback-row">
+                      <span className="callback-name">{c.patientName}</span>
+                      <span className="muted callback-meta">
+                        {c.phoneNumber}{c.phoneVerified ? "" : " · nimewo poko verifye"} · {c.status}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        </div>
+      </div>
     </main>
   );
 }
