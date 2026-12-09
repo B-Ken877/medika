@@ -10,9 +10,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const h = await import('./helpers');
 
 let r, users, token = {};
+let lifecycle, consultationsRepo;
 
 beforeAll(async () => {
   ({ request: r } = await h.setup());
+  lifecycle = await import('../src/consultation-lifecycle.js').then((m) => m.default ?? m);
+  consultationsRepo = await import('../src/repos/consultations.js').then((m) => m.default ?? m);
   await h.resetDb();
   users = await h.createFixtureUsers();
   token.patient = await h.loginToken(r, 't.patient');
@@ -28,25 +31,38 @@ describe('consultation lifecycle', () => {
   let consId;
 
   it('patient creates a consultation (legacy shape preserved)', async () => {
-    const res = await r.post('/api/consultations')
+    // Issue #156: the patient self-service route is RETIRED — it must answer
+    // 403 agentAssisted and create nothing.
+    const refused = await r.post('/api/consultations')
       .set('Authorization', `Bearer ${token.patient}`)
       .send({
         description: 'Douleurs abdominales', specialtyNeeded: 'Medecine Generale',
         urgencyLevel: 'Haute', aiSummary: 'resume IA', doctorId: users.doctor.id, patientAge: 30,
       });
-    expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({
+    expect(refused.status).toBe(403);
+    expect(refused.body).toMatchObject({ agentAssisted: true, assistancePath: '/app/assist' });
+    expect(typeof refused.body.error).toBe('string');
+
+    // Authorized creation contract (issue #156): the same repo-level insert
+    // the agent-assisted booking performs + the same post-commit routing.
+    const row = await h.createConsultationFixture({
+      patientId: users.patient.id,
+      specialty: 'Medecine Generale',
+    });
+    const routed = await lifecycle.routeNewConsultation(row, { patientChoiceDoctorId: users.doctor.id });
+    const res = consultationsRepo.consToApi(routed.consultation);
+    expect(res).toMatchObject({
       patient_id: users.patient.id,
       patient_name: 'Pat Test',
       patient_age: 30,
       doctor_id: users.doctor.id,
       specialty_needed: 'Medecine Generale',
-      urgency_level: 'Haute',
+      urgency_level: 'Moyenne', // fixture-level agent-captured intake (the retired client-supplied 'Haute' no longer exists)
       status: 'RECHERCHE_MEDECIN',
       prescription: null,
     });
-    expect(typeof res.body.created_at).toBe('number'); // unix seconds (Android *1000)
-    consId = res.body.id;
+    expect(typeof res.created_at).toBe('number'); // unix seconds (Android *1000)
+    consId = res.id;
   });
 
   it('doctor accepts → status EN_COURS + system message', async () => {

@@ -39,12 +39,19 @@ describe("doctor profile page (issue #30)", () => {
     expect(page).toContain('doctor.verification_status === "verified" && <VerifiedBadge />');
   });
 
-  it("continuing preserves the selected doctor id as the source of truth", () => {
-    expect(page).toContain("`/app/consult?doctor=${encodeURIComponent(doctor.id)}`");
+  it("issue #156: the CTA requests AGENT assistance carrying this doctor as a preference", () => {
+    // The only booking path is the human agent. The directory records the
+    // preference server-side (requestAssistance preferredDoctorId); it never
+    // books and never links to the retired self-service intake.
+    expect(page).toContain("void startAgentAssistance(doctor.id)");
+    expect(page).toContain("Pale ak yon ajan sou doktè sa a");
+    expect(page).not.toContain("`/app/consult?doctor=");
+    expect(page).not.toContain("hasConsultDraft");
   });
 
-  it("warns that intake is still required before payment", () => {
-    expect(page).toContain("Avan peman an, w ap dekri sentòm ou epi chwazi nivo ijans yo.");
+  it("warns that the agent revalidates the requested doctor before payment", () => {
+    expect(page).toContain("Yon ajan Medika ap verifye");
+    expect(page).toContain("ou ka mande yon lòt si l pa dispo");
   });
 
   it("has distinct loading, error and not-found states with a working retry", () => {
@@ -74,55 +81,39 @@ describe("doctor directory links to the profile (issue #30)", () => {
   });
 });
 
-describe("pre-payment review step (issue #31)", () => {
-  const page = read("../app/app/consult/page.tsx");
+describe("pre-payment review step (issue #31) — now on the AGENT session page", () => {
+  // Issue #156: the self-service wizard is retired; the deliberate review
+  // before payment lives in the agent's booking wizard (the member's own
+  // scheduling experience). The contracts move with it, unchanged in spirit:
+  // a deliberate review, honest price handling, server-owned payment gates.
+  const page = read("../app/app/agent/session/[id]/page.tsx");
 
-  it("has a deliberate review phase before the MonCash gateway", () => {
+  it("has a deliberate review phase before the payment request", () => {
     expect(page).toContain('const [reviewed, setReviewed] = useState(false);');
-    expect(page).toContain("{!reviewed && (");
-    expect(page).toContain("Kontinye ak peman an");
-    expect(page).toContain('onClick={() => setReviewed(true)}');
-    // The pay CTAs are gated behind the review confirmation.
-    expect(page).toMatch(/payMode === "real" && reviewed &&/);
-    expect(page).toMatch(/payMode === "simulated" && reviewed &&/);
-  });
-
-  it("shows doctor identity + available professional details with a full-profile link", () => {
-    expect(page).toContain("Gade pwofil konplè a");
-    expect(page).toContain("`/app/doctors/${encodeURIComponent(selectedDoctor?.id ?? \"\")}`");
-    expect(page).toContain("{selectedDoctor?.hospital && <div className=\"doctor-meta\">{selectedDoctor.hospital}</div>}");
-    expect(page).toContain("{selectedDoctor?.license_number && (");
-  });
-
-  it("summarizes the patient's intake (symptoms + urgency) and the exact price", () => {
-    expect(page).toContain("Sentòm ou");
-    expect(page).toContain("Nivo ijans");
-    expect(page).toContain("formatCurrency(amount)");
+    expect(page).toContain("reviewed && canRequestPayment");
+    // Review resets when the doctor selection changes (no stale reuse).
+    expect(page).toContain("useEffect(() => { setReviewed(false); }, [chosenDoctorId]);");
   });
 
   it("stops with a clear next step when the price is missing/invalid", () => {
     expect(page).toContain("const amountValid = amount != null && amount > 0;");
-    expect(page).toContain("disabled={!amountValid}");
-    expect(page).toContain("Pri konsiltasyon an pa disponib kounye a.");
+    expect(page).toMatch(/disabled=\{busy \|\| !amountValid\}/);
   });
 
-  it("changing the doctor resets the review state (no stale reuse)", () => {
-    // Issue #40 replaced inline selection with profile navigation; the review
-    // reset still happens on every path that (re)enters the payment step.
-    expect(page).toMatch(/const backToDoctors = \(\) => \{[\s\S]*?setReviewed\(false\);/);
-    expect(page).toMatch(/if \(selectedDoctor && selectedDoctor\.specialty === specialty\) \{[\s\S]*?setReviewed\(false\);/);
-    expect(page).toMatch(/if \(draft && resumeFromProfile\) \{[\s\S]{0,160}setReviewed\(false\);/);
+  it("keeps payment server-owned: the wizard NEVER posts a consultation", () => {
+    expect(page).not.toContain("createConsultation");
+    expect(page).not.toContain("/api/consultations");
   });
 
-  it("keeps the server-verified payment gates and honest simulation notices", () => {
-    // Consultation creation still only happens after backend-confirmed payment.
-    expect(page).toContain("verifyPayment(orderIdRef.current)");
-    expect(page).toContain('router.replace(`/app/consultations/${encodeURIComponent(consultation.id)}`)');
-    // Simulation stays server-decided and explicitly labelled.
-    expect(page).toContain("fetchPaymentMode()");
-    expect(page).toContain("Mòd tès la aktive. Peman sa a se yon simulation; pa gen okenn lajan k ap deplase.");
+  it("issue #156: the retired self-service page is a safe redirect, not a wizard", () => {
+    const retired = read("../app/app/consult/page.tsx");
+    expect(retired).toContain("redirect(");
+    expect(retired).toContain("/app/assist");
+    expect(retired).not.toContain("reviewed");
+    expect(retired).not.toContain("useState");
   });
 });
+
 
 describe("verified badge component + types (issue #32)", () => {
   const badge = read("../components/ui/VerifiedBadge.tsx");

@@ -548,6 +548,31 @@ export default function AgentSessionPage() {
                 <p className="muted small">N ap chèche doktè ki disponib...</p>
               </div>
 
+              {/* Issue #156: the doctor the PATIENT requested from the
+                  directory — a preference to REVALIDATE (verification,
+                  specialty, availability), never a booking; the agent may
+                  offer an eligible alternative. */}
+              {detail.requestedDoctor && s.chosenDoctorId !== detail.requestedDoctor.id && (
+                <div className="card" role="note" style={{ borderColor: "var(--primary, #16a34a)" }}>
+                  <strong className="small">Pasyan an te mande doktè: {detail.requestedDoctor.name}</strong>
+                  <p className="tiny muted">
+                    Se yon preferans soti nan anyè a — PA yon rezervasyon. Verifye
+                    verifikasyon ak disponiblite a anvan w konfime l; si l pa elijib,
+                    chwazi yon lòt doktè ki bon pou pasyan an.
+                    {detail.requestedDoctor.specialty ? ` · Espesyalite: ${specialtyLabel(detail.requestedDoctor.specialty)}` : ""}
+                    {detail.requestedDoctor.verificationStatus ? ` · Verifikasyon: ${detail.requestedDoctor.verificationStatus}` : ""}
+                    {detail.requestedDoctor.isAvailable ? " · Aparan dispo" : " · Pa dispo kounye a"}
+                  </p>
+                  <button
+                    className="btn btn-sm"
+                    disabled={busy}
+                    onClick={() => act(() => agentSessionDoctor(token!, sessionId!, detail.requestedDoctor!.id))}
+                  >
+                    Chwazi doktè sa a apre verifikasyon
+                  </button>
+                </div>
+              )}
+
               {formDone && (
                 <p className="muted small" style={{ display: "flex", gap: 6, alignItems: "center" }}>
                   <CheckCircle2 size={14} aria-hidden /> Fòm pasyan an sove — ijans: {urgencyLabel(s.intake.urgencyLevel || "Moyenne")}

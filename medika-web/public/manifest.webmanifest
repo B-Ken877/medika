@@ -40,10 +40,10 @@
   ],
   "shortcuts": [
     {
-      "name": "Nouvelle konsiltasyon",
-      "short_name": "Konsiltasyon",
-      "description": "Di nou sa w ap santi epi jwenn yon doktè",
-      "url": "/app/consult"
+      "name": "Pale ak yon ajan Medika",
+      "short_name": "Ajan Medika",
+      "description": "Yon ajan Medika ap ede w jwenn doktè ki bon pou ou",
+      "url": "/app/assist"
     },
     {
       "name": "Konsiltasyon yo",

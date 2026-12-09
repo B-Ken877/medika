@@ -20,7 +20,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const h = await import('./helpers');
 
 let r, users, token = {};
-let query, lifecycle, usersRepo, consultationsRepo;
+let query, lifecycle, usersRepo, consultationsRepo, booking, paymentRequestsRepo, opsRepo, specialtiesRepo;
 
 const MG2 = 'doctor_mg2';
 const MG3 = 'doctor_mg3';
@@ -63,6 +63,10 @@ beforeAll(async () => {
   lifecycle = await import('../src/consultation-lifecycle.js').then((m) => m.default ?? m);
   usersRepo = await import('../src/repos/users.js').then((m) => m.default ?? m);
   consultationsRepo = await import('../src/repos/consultations.js').then((m) => m.default ?? m);
+  booking = await import('../src/agent-assisted-booking.js').then((m) => m.default ?? m);
+  paymentRequestsRepo = await import('../src/repos/agent-payment-requests.js').then((m) => m.default ?? m);
+  opsRepo = await import('../src/repos/agent-ops.js').then((m) => m.default ?? m);
+  specialtiesRepo = await import('../src/repos/specialties.js').then((m) => m.default ?? m);
 
   await h.resetDb();
   users = await h.createFixtureUsers();
@@ -80,17 +84,70 @@ afterAll(async () => {
   await h.closeAll();
 });
 
-/** POST /api/consultations returning the raw response (no status assert). */
-function postConsultation(patientToken, body = {}) {
-  return r.post('/api/consultations')
-    .set('Authorization', `Bearer ${patientToken}`)
-    .send({ description: 'test', urgencyLevel: 'Moyenne', ...body });
+/**
+ * Issue #156 RETARGET: the patient self-service POST /api/consultations is
+ * RETIRED, so the invariant scenarios are driven through the SHARED
+ * agent-assisted booking contract at the unit level — the same
+ * finalizeBookingFromPaymentRequest both live HTTP paths call (see
+ * tests/issue-79-simulated-booking-flow.test.js). Fixtures mirror what the
+ * member-device confirm builds: a PAID payment row, an assistance session
+ * with agent-captured intake, and a pending agent_payment_requests row.
+ */
+const ACTOR = 'agent_t1';
+
+async function makeBookingContext({ patientId, specialty = 'Medecine Generale', amount = null, doctorId = null, description = 'issue 60 fixture booking', urgency = 'Moyenne' }) {
+  const price = await specialtiesRepo.priceFor(specialty);
+  const paidAmount = amount ?? price;
+  const orderId = `MC_60_${Math.random().toString(36).slice(2, 10)}`;
+  const paymentRow = await h.createPaidPaymentFixture({ patientId, orderId, amount: paidAmount });
+  // uq_agent_session_live / uq_agent_payment_pending: ONE live session and
+  // ONE money-in-flight request per member — retire leftovers (terminal
+  // transition, nothing deleted).
+  await query(
+    `UPDATE agent_sessions SET status = 'completed', ended_at = now()
+      WHERE patient_id = $1 AND status IN ('waiting','offered','active','wrap_up')`,
+    [patientId],
+  );
+  await query(
+    `UPDATE agent_payment_requests SET status = 'cancelled', updated_at = now()
+      WHERE patient_id = $1 AND status IN ('pending','pending_external','pending_verification','verified')`,
+    [patientId],
+  );
+  const session = await opsRepo.createSession({
+    id: `as60_${Math.random().toString(36).slice(2, 12)}`, patientId,
+  });
+  await opsRepo.updateSession(session.id, {
+    intake_description: description, urgency_level: urgency, specialty,
+  });
+  // Re-read: the contract consumes the session row AS PASSED (the live paths
+  // hand it a fresh sessionById read).
+  const freshSession = await opsRepo.sessionById(session.id);
+  const request = await paymentRequestsRepo.create({
+    id: `apr60_${Math.random().toString(36).slice(2, 12)}`,
+    sessionId: session.id, patientId, doctorId, specialty, amount: paidAmount,
+    orderId, createdBy: ACTOR, expiresAt: new Date(Date.now() + 600_000),
+  });
+  const patient = await usersRepo.findById(patientId);
+  return { request, session: freshSession, paymentRow, patient, orderId, price, paidAmount, specialty, description, urgency };
 }
 
-async function apiCreateConsultation(patientToken, body = {}) {
-  const res = await postConsultation(patientToken, body);
-  expect(res.status).toBe(201);
-  return res.body;
+/** Drive the shared contract exactly like routes/assist.js + routes/agent.js do. */
+async function bookViaContract(ctx) {
+  return booking.finalizeBookingFromPaymentRequest({
+    request: ctx.request, session: ctx.session, paymentRow: ctx.paymentRow,
+    patient: ctx.patient, actorId: ACTOR, hub: null,
+  });
+}
+
+/** Book through the shared contract; returns the routed consultation shaped like the old API (consToApi). */
+async function apiCreateConsultation(patientId, body = {}) {
+  const ctx = await makeBookingContext({
+    patientId, specialty: body.specialtyNeeded || 'Medecine Generale', doctorId: body.doctorId || null,
+  });
+  const res = await bookViaContract(ctx);
+  if (!res.ok) throw new Error(`booking refused: ${JSON.stringify(res.body)}`);
+  const row = await consultationsRepo.findById(res.consultationId);
+  return consultationsRepo.consToApi(row);
 }
 
 /** Raw SQL insert of a blocking consultation with a custom created_at. */
@@ -112,8 +169,10 @@ async function getConsultationRow(id) {
 describe('one active consultation per patient (issue #60)', () => {
   it('rejects a second sequential booking with 409 + a link to the existing one', async () => {
     await releaseAll();
-    const first = await apiCreateConsultation(token.patient, { specialtyNeeded: 'Medecine Generale' });
-    const res = await postConsultation(token.patient, { specialtyNeeded: 'Cardiologie' });
+    const first = await apiCreateConsultation(users.patient.id, { specialtyNeeded: 'Medecine Generale' });
+    const second = await makeBookingContext({ patientId: users.patient.id, specialty: 'Cardiologie' });
+    const res = await bookViaContract(second);
+    expect(res.ok).toBe(false);
     expect(res.status).toBe(409);
     expect(res.body.existing_id).toBe(first.id);
     expect(res.body.existing_status).toBe('RECHERCHE_MEDECIN');
@@ -125,43 +184,52 @@ describe('one active consultation per patient (issue #60)', () => {
 
   it('two simultaneous submissions by the same patient produce at most one consultation', async () => {
     await releaseAll();
-    const [a, b] = await Promise.all([
-      postConsultation(token.patient2, { specialtyNeeded: 'Medecine Generale' }),
-      postConsultation(token.patient2, { specialtyNeeded: 'Medecine Generale' }),
-    ]);
-    const statuses = [a.status, b.status].sort();
-    expect(statuses).toEqual([201, 409]);
-    const winner = a.status === 201 ? a.body : b.body;
-    const loser = a.status === 409 ? a : b;
-    expect(loser.body.existing_id).toBe(winner.id);
+    // Two simultaneous submissions = the same booking finalized twice in
+    // parallel (ONE money-in-flight request per member); the DB partial
+    // unique indexes are the referees — at most one consultation wins.
+    const ctx = await makeBookingContext({ patientId: users.patient2.id, specialty: 'Medecine Generale' });
+    const [a, b] = await Promise.all([bookViaContract(ctx), bookViaContract(ctx)]);
+    const okResults = [a, b].filter((res) => res.ok);
+    expect(okResults.length).toBeGreaterThanOrEqual(1);
+    const winner = okResults[0].consultationId;
+    for (const res of [a, b]) {
+      if (res.ok) {
+        expect(res.consultationId).toBe(winner);
+      } else {
+        expect(res.status).toBe(409);
+        expect(res.body.existing_id).toBe(winner);
+      }
+    }
     const actives = await query(
       `SELECT id FROM consultations WHERE patient_id = $1 AND status IN ('RECHERCHE_MEDECIN','EN_COURS')`,
       [users.patient2.id]
     );
     expect(actives.rows).toHaveLength(1);
-    expect(actives.rows[0].id).toBe(winner.id);
+    expect(actives.rows[0].id).toBe(winner);
   });
 
   it('terminal consultations never block new bookings', async () => {
     // finish patient2's active consultation so the slot frees up
     const active = await consultationsRepo.findActiveForPatient(users.patient2.id);
     await query(`UPDATE consultations SET status = 'TERMINE', updated_at = now() WHERE id = $1`, [active.id]);
-    const next = await postConsultation(token.patient2, { specialtyNeeded: 'Medecine Generale' });
-    expect(next.status).toBe(201);
+    const next = await bookViaContract(
+      await makeBookingContext({ patientId: users.patient2.id, specialty: 'Medecine Generale' }));
+    expect(next.ok).toBe(true);
   });
 });
 
 describe('one active consultation per doctor (issue #60)', () => {
   it('patient-choice of a doctor who already holds a blocking consultation → 409', async () => {
     await releaseAll();
-    const c1 = await apiCreateConsultation(token.patient3, {
+    const c1 = await apiCreateConsultation(users.patient3.id, {
       specialtyNeeded: 'Medecine Generale', doctorId: users.doctor.id,
     });
     expect(c1.doctor_id).toBe(users.doctor.id);
     // a different patient picks the SAME doctor → honest busy answer
-    const res = await postConsultation(token.patient, {
-      specialtyNeeded: 'Medecine Generale', doctorId: users.doctor.id,
-    });
+    const res = await bookViaContract(await makeBookingContext({
+      patientId: users.patient.id, specialty: 'Medecine Generale', doctorId: users.doctor.id,
+    }));
+    expect(res.ok).toBe(false);
     expect(res.status).toBe(409);
     expect(res.body.existing_id).toBe(c1.id);
     expect(res.body.error).toContain('okipe');
@@ -170,39 +238,41 @@ describe('one active consultation per doctor (issue #60)', () => {
   it('routing skips busy doctors (they are never offered a second request)', async () => {
     await releaseAll();
     // doctor_t1 takes a request first…
-    const c1 = await apiCreateConsultation(token.patient3, {
+    const c1 = await apiCreateConsultation(users.patient3.id, {
       specialtyNeeded: 'Medecine Generale', doctorId: users.doctor.id,
     });
     expect(c1.doctor_id).toBe(users.doctor.id);
     // …then a routed (non-patient-choice) booking goes to the next best
     // eligible MG doctor — MG2 — never to the busy holder.
-    const cons = await apiCreateConsultation(token.patient, { specialtyNeeded: 'Medecine Generale' });
+    const cons = await apiCreateConsultation(users.patient.id, { specialtyNeeded: 'Medecine Generale' });
     expect(cons.doctor_id).toBe(MG2);
   });
 
   it('two simultaneous bookings of the same doctor: at most one wins, the loser gets a clear busy answer or a reroute', async () => {
     await releaseAll();
     const [a, b] = await Promise.all([
-      postConsultation(token.patient, {
-        specialtyNeeded: 'Medecine Generale', doctorId: users.doctor.id,
-      }),
-      postConsultation(token.patient3, {
-        specialtyNeeded: 'Medecine Generale', doctorId: users.doctor.id,
-      }),
+      bookViaContract(await makeBookingContext({
+        patientId: users.patient.id, specialty: 'Medecine Generale', doctorId: users.doctor.id,
+      })),
+      bookViaContract(await makeBookingContext({
+        patientId: users.patient3.id, specialty: 'Medecine Generale', doctorId: users.doctor.id,
+      })),
     ]);
-    expect([a.status, b.status]).not.toContain(500);
+    // Never a 500: every outcome is a success or a typed 409.
+    for (const res of [a, b]) expect(res.ok || res.status === 409).toBe(true);
     // Both outcomes are legitimate per the issue: the loser is either refused
     // with the clear "doctor is currently busy" answer (the winner's atomic
     // insert-time reservation was already visible) or gracefully rerouted.
     // In both cases exactly ONE active consultation may involve that doctor.
-    const ok = a.status === 201 ? a : b;
-    const other = a.status === 201 ? b : a;
-    expect(ok.status).toBe(201);
-    expect([201, 409]).toContain(other.status);
-    if (other.status === 409) {
+    const ok = a.ok ? a : b;
+    const other = a.ok ? b : a;
+    expect(ok.ok).toBe(true);
+    if (!other.ok) {
+      expect(other.status).toBe(409);
       expect(other.body.error).toMatch(/okipe|aktif/);
     } else {
-      expect(other.body.doctor_id === MG2 || other.body.doctor_id === null).toBe(true);
+      const loserRow = await consultationsRepo.findById(other.consultationId);
+      expect(loserRow.doctor_id === MG2 || loserRow.doctor_id === null).toBe(true);
     }
     // the doctor-side invariant holds at the database level
     const held = await query(
@@ -210,13 +280,13 @@ describe('one active consultation per doctor (issue #60)', () => {
       [users.doctor.id]
     );
     expect(held.rows).toHaveLength(1);
-    expect(held.rows[0].id).toBe(ok.body.id);
+    expect(held.rows[0].id).toBe(ok.consultationId);
   });
 
   it('a doctor accepting a legacy broadcast request while holding another active one gets 409, not 500', async () => {
     await releaseAll();
     // doctor_t1 must hold exactly one blocking consultation for this test
-    const held = await apiCreateConsultation(token.patient3, {
+    const held = await apiCreateConsultation(users.patient3.id, {
       specialtyNeeded: 'Medecine Generale', doctorId: users.doctor.id,
     });
     expect(held.doctor_id).toBe(users.doctor.id);

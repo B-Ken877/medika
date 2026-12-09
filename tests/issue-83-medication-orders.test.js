@@ -64,20 +64,16 @@ async function freshPatient() {
   return { id, name: `Pat M83 ${patientSeq}`, token: issueToken({ id, role: 'patient', username, name: `Pat M83 ${patientSeq}` }) };
 }
 
-/** Consultation accepted by doctor_t1 with an ISSUED structured prescription. */
+/** Consultation accepted by doctor_t1 with an ISSUED structured prescription.
+ *  Issue #156: the patient booking route is retired — the accepted fixture is
+ *  inserted via the repo-level helper (same contract the agent-assisted
+ *  booking uses); only the prescription is issued through the doctor route. */
 async function consultationWithPrescription({ patient: pat, items = ITEMS } = {}) {
   const p = pat || (await freshPatient());
-  const created = await r.post('/api/consultations')
-    .set('Authorization', `Bearer ${p.token}`)
-    .send({
-      description: 'Douleurs abdominales', specialtyNeeded: 'Medecine Generale',
-      urgencyLevel: 'Moyenne', doctorId: users.doctor.id, patientAge: 30,
-    });
-  expect(created.status).toBe(201);
-  const consId = created.body.id;
-  const accepted = await r.put(`/api/consultations/${consId}/accept`)
-    .set('Authorization', `Bearer ${token.doctor}`);
-  expect(accepted.status).toBe(200);
+  const row = await h.createConsultationFixture({
+    patientId: p.id, patientName: p.name, doctorId: users.doctor.id, status: 'EN_COURS',
+  });
+  const consId = row.id;
   const issued = await r.put(`/api/consultations/${consId}/prescription`)
     .set('Authorization', `Bearer ${token.doctor}`)
     .send({ items, general_instructions: 'Repos et hydratation.' });
@@ -185,11 +181,10 @@ describe('issue #83 — order creation', () => {
 
   it('invalid prescription: no issued document → 409; unknown consultation → 404', async () => {
     const p = await freshPatient();
-    const created = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${p.token}`)
-      .send({ description: 'Toux', specialtyNeeded: 'Medecine Generale', urgencyLevel: 'Faible', doctorId: users.doctor.id, patientAge: 30 });
-    expect(created.status).toBe(201);
-    const noRx = await createOrder(p, created.body.id);
+    // Issue #156: repo-level fixture (patient-chosen doctor, still pending —
+    // the doctor slot is held but no prescription was issued).
+    const created = await h.createConsultationFixture({ patientId: p.id, patientName: p.name, doctorId: users.doctor.id });
+    const noRx = await createOrder(p, created.id);
     expect(noRx.status).toBe(409);
     expect(noRx.body.code).toBe('PRESCRIPTION_NOT_ISSUED');
 
@@ -197,7 +192,7 @@ describe('issue #83 — order creation', () => {
     expect(ghost.status).toBe(404);
 
     // Release the doctor slot (issue #60) — the consultation stays open here.
-    await releaseConsultation(created.body.id);
+    await releaseConsultation(created.id);
   });
 
   it('patient ownership: another patient → 404 (no leak), doctor → 403, anonymous → 401', async () => {
@@ -482,18 +477,15 @@ describe('issue #83 — quote recording (admin ops)', () => {
 
   it('legacy free-text prescription (no structured items) cannot be quoted — nothing to source', async () => {
     const p = await freshPatient();
-    const created = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${p.token}`)
-      .send({ description: 'Grippe', specialtyNeeded: 'Medecine Generale', urgencyLevel: 'Faible', doctorId: users.doctor.id, patientAge: 30 });
-    expect(created.status).toBe(201);
-    const accepted = await r.put(`/api/consultations/${created.body.id}/accept`)
-      .set('Authorization', `Bearer ${token.doctor}`);
-    expect(accepted.status).toBe(200);
-    const issued = await r.put(`/api/consultations/${created.body.id}/prescription`)
+    // Issue #156: repo-level accepted fixture (see consultationWithPrescription).
+    const created = await h.createConsultationFixture({
+      patientId: p.id, patientName: p.name, doctorId: users.doctor.id, status: 'EN_COURS',
+    });
+    const issued = await r.put(`/api/consultations/${created.id}/prescription`)
       .set('Authorization', `Bearer ${token.doctor}`)
       .send({ prescription: 'Paracétamol 500mg x3/j pendant 5 jours' }); // legacy text
     expect(issued.status).toBe(200);
-    const order = (await createOrder(p, created.body.id)).body;
+    const order = (await createOrder(p, created.id)).body;
     const ph = await createPharmacy({ name: 'Pharmacie Legacy' });
     const res = await r.post(`/api/admin/medication-orders/${order.id}/quotes`)
       .set('Authorization', `Bearer ${token.admin}`)

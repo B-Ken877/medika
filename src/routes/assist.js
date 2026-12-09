@@ -46,15 +46,27 @@ async function agentNameFor(session) {
   return rows[0] ? rows[0].name : null;
 }
 
-/** POST /api/assist/requests — request human assistance (idempotent). */
+/** POST /api/assist/requests — request human assistance (idempotent).
+ *  preferredDoctorId (issue #156): an optional doctor-directory PREFERENCE.
+ *  The server validates only that it names a real doctor account; the agent
+ *  must still reverify that doctor's current verification, specialty and
+ *  availability, and may offer an eligible alternative. It is never a booking. */
 router.post('/assist/requests', authenticate, async (req, res, next) => {
   try {
     if (req.user.role !== 'patient') {
       return res.status(403).json({ error: 'Se pasyan yo ka mande asistans' });
     }
     const language = typeof req.body?.language === 'string' ? req.body.language.slice(0, 8) : 'ht';
+    let preferredDoctorId = null;
+    if (typeof req.body?.preferredDoctorId === 'string' && req.body.preferredDoctorId.trim()) {
+      const doctor = await usersRepo.findById(req.body.preferredDoctorId.trim());
+      if (!doctor || doctor.role !== 'doctor') {
+        return res.status(400).json({ error: 'Doktè ou te mande a pa egziste — chwazi yon lòt nan anyè a oswa kontinye san preferans' });
+      }
+      preferredDoctorId = doctor.id;
+    }
     const result = await lifecycle.requestAssistance({
-      patientId: req.user.id, language, hub: hub(req),
+      patientId: req.user.id, language, preferredDoctorId, hub: hub(req),
     });
     const agentName = await agentNameFor(result.session);
     const position = result.existing ? await ops.queuePosition(result.session.id) : result.position;

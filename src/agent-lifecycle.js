@@ -117,14 +117,27 @@ async function routeSession(sessionId, { hub = null, actorId = null } = {}) {
   return { routed: true, assignment };
 }
 
-/** Patient entry (brief #6): idempotent, server-checked, honest statuses. */
-async function requestAssistance({ patientId, language = 'ht', hub = null }) {
+/** Patient entry (brief #6): idempotent, server-checked, honest statuses.
+ *  preferredDoctorId (issue #156) is a patient-expressed PREFERENCE from the
+ *  doctor directory — recorded on the session for the agent to revalidate;
+ *  it is never a booking and never a doctor commitment. */
+async function requestAssistance({ patientId, language = 'ht', preferredDoctorId = null, hub = null }) {
   const existing = await ops.liveSessionForPatient(patientId);
   if (existing) {
+    // A repeat tap may carry a (new) doctor preference — update it honestly;
+    // the request itself stays the same persistent session.
+    if (preferredDoctorId && preferredDoctorId !== existing.requested_doctor_id) {
+      const updated = await ops.updateSession(existing.id, { requested_doctor_id: preferredDoctorId });
+      await ops.recordEvent({ sessionId: existing.id, eventType: 'doctor_preference_recorded', actorId: patientId, metadata: { requestedDoctorId: preferredDoctorId } });
+      return { session: updated, existing: true, position: await ops.queuePosition(existing.id) };
+    }
     const position = await ops.queuePosition(existing.id);
     return { session: existing, existing: true, position };
   }
-  const session = await ops.createSession({ id: ID('asess'), patientId, language, source: 'in_app' });
+  const session = await ops.createSession({ id: ID('asess'), patientId, language, source: 'in_app', requestedDoctorId: preferredDoctorId || null });
+  if (preferredDoctorId) {
+    await ops.recordEvent({ sessionId: session.id, eventType: 'doctor_preference_recorded', actorId: patientId, metadata: { requestedDoctorId: preferredDoctorId } });
+  }
   await ops.enqueue({ id: ID('aqueue'), sessionId: session.id });
   await ops.recordEvent({ sessionId: session.id, eventType: 'requested', actorId: patientId, metadata: { source: 'in_app' } });
   await ops.recordEvent({ sessionId: session.id, eventType: 'entered_queue', actorId: patientId, metadata: {} });

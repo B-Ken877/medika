@@ -149,13 +149,31 @@ describe('the agent submits THE MEMBER\'S FORM (symptoms + urgency + specialty i
   });
 });
 
-describe('the member\'s own manual intake path is untouched', () => {
-  it('POST /api/consultations keeps channel SELF', async () => {
+describe('the patient route is retired + agent bookings carry channel AGENT (issue #156)', () => {
+  it('POST /api/consultations as patient → 403 agentAssisted — NOTHING created, zero consultations rows (issue #156)', async () => {
+    const { query } = await import('../src/db.js').then((m) => m.default ?? m);
     const t2 = await h.loginToken(r, 't.patient2');
     const res = await r.post('/api/consultations')
       .set('Authorization', `Bearer ${t2}`)
       .send({ description: 'Manual intake', specialtyNeeded: 'Medecine Generale', urgencyLevel: 'Moyenne' });
-    expect(res.status).toBe(201);
-    expect(res.body.channel).toBe('SELF');
+    expect(res.status).toBe(403);
+    expect(res.body.agentAssisted).toBe(true);
+    expect(res.body.assistancePath).toBe('/app/assist');
+    expect(typeof res.body.error).toBe('string');
+    const { rows } = await query(
+      `SELECT COUNT(*)::int AS n FROM consultations WHERE patient_id = $1`, ['patient_t2']);
+    expect(rows[0].n).toBe(0); // the refusal created nothing — no phantom consultation
+  });
+
+  it('agent-assisted bookings carry channel AGENT (migration 016)', async () => {
+    const repo = await import('../src/repos/consultations.js').then((m) => m.default ?? m);
+    const row = await repo.create({
+      id: 'cons_agent_channel_156', patient_id: 'patient_t2', patient_name: 'Pat Deux',
+      patient_age: 30, doctor_id: null, description: 'agent-assisted booking (channel AGENT)',
+      specialty_needed: 'Medecine Generale', urgency_level: 'Moyenne',
+      ai_summary: '', ai_explanation: '', channel: 'AGENT',
+    });
+    const stored = await repo.findById(row.id);
+    expect(stored.channel).toBe('AGENT');
   });
 });

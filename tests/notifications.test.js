@@ -18,10 +18,10 @@ process.env.VAPID_PRIVATE_KEY = 'SfK9aVd4Wk2Hq8mNpC3xT7yLbE5rU1jZ6cX0oIgDfAw';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 const h = await import('./helpers');
 
-let r, users, token = {};
+let r, server, users, token = {};
 
 beforeAll(async () => {
-  ({ request: r } = await h.setup());
+  ({ request: r, server } = await h.setup());
   await h.resetDb();
   users = await h.createFixtureUsers();
   token.patient = await h.loginToken(r, 't.patient');
@@ -274,16 +274,42 @@ describe('business event wiring (via REST, real flows)', () => {
   let consId;
 
   it('consultation creation notifies the patient + the offered doctor', async () => {
-    const res = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({
-        description: 'sentòm tès notifikasyon',
-        specialtyNeeded: 'Medecine Generale',
-        urgencyLevel: 'Moyenne',
-        doctorId: users.doctor.id,
-      });
-    expect(res.status).toBe(201);
-    consId = res.body.id;
+    // Issue #156: the patient-role POST /api/consultations route is retired.
+    // Creation now happens through the AUTHORIZED agent-assisted booking
+    // contract (src/agent-assisted-booking.js) — the same post-commit
+    // notifications (same idempotency keys the retired route used) are under
+    // test here, so the assertions below are unchanged.
+    const specialtiesRepo = await import('../src/repos/specialties.js').then((m) => m.default ?? m);
+    const paymentRequestsRepo = await import('../src/repos/agent-payment-requests.js').then((m) => m.default ?? m);
+    const paymentsRepo = await import('../src/repos/payments.js').then((m) => m.default ?? m);
+    const usersRepo = await import('../src/repos/users.js').then((m) => m.default ?? m);
+    const ops = await import('../src/repos/agent-ops.js').then((m) => m.default ?? m);
+    const agentBooking = await import('../src/agent-assisted-booking.js').then((m) => m.default ?? m);
+
+    const price = await specialtiesRepo.priceFor('Medecine Generale');
+    const orderId = 'NOTIF_WIRING_1';
+    await h.createPaidPaymentFixture({ patientId: users.patient.id, orderId, amount: price });
+    const session = await ops.createSession({ id: 'sess_notif_wiring_1', patientId: users.patient.id });
+    const request = await paymentRequestsRepo.create({
+      id: 'apr_notif_wiring_1',
+      sessionId: session.id,
+      patientId: users.patient.id,
+      doctorId: users.doctor.id,
+      specialty: 'Medecine Generale',
+      amount: price,
+      orderId,
+      createdBy: users.agent.id,
+    });
+    const booking = await agentBooking.finalizeBookingFromPaymentRequest({
+      request,
+      session: null,
+      paymentRow: await paymentsRepo.findByOrderId(orderId),
+      patient: await usersRepo.findById(users.patient.id),
+      actorId: users.agent.id,
+      hub: server.hub ?? null,
+    });
+    expect(booking.ok).toBe(true);
+    consId = booking.consultationId;
 
     const submitted = await waitForOutbox(users.patient.id, `consultation:${consId}:submitted`);
     expect(submitted).toBeTruthy();

@@ -50,14 +50,18 @@ sealed interface AuthState {
     data class Error(val message: String) : AuthState
 }
 
-// ─── Intake States ─────────────────────────────────────────────
+// ─── Human Agent Assistance States (issue #156) ───────────────────────
+// The human Medika agent is the ONLY consultation entry point. The patient
+// requests assistance, waits for a REAL agent (honest waiting/connected/
+// callback states), and the agent runs intake + doctor selection + the
+// Phase 1 MonCash payment on their behalf. No patient-side booking form.
 
-sealed interface IntakeState {
-    object Idle : IntakeState
-    object Loading : IntakeState
-    data class DoctorsLoaded(val doctors: List<DoctorEntity>, val category: String) : IntakeState
-    data class NoDoctors(val category: String) : IntakeState
-    data class Error(val message: String) : IntakeState
+sealed interface AssistUiState {
+    object Idle : AssistUiState
+    object Loading : AssistUiState
+    /** Server-authoritative status: none / waiting / connecting / connected / wrap_up. */
+    data class Status(val status: AssistStatusDto) : AssistUiState
+    data class Error(val message: String) : AssistUiState
 }
 
 // ─── Call States ────────────────────────────────────────────
@@ -113,8 +117,17 @@ class SanteViewModel(
     private val _authState = MutableStateFlow<AuthState>(AuthState.Unauthenticated)
     val authState: StateFlow<AuthState> = _authState.asStateFlow()
 
-    private val _intakeState = MutableStateFlow<IntakeState>(IntakeState.Idle)
-    val intakeState: StateFlow<IntakeState> = _intakeState.asStateFlow()
+    private val _assistStatus = MutableStateFlow<AssistStatusDto?>(null)
+    val assistStatus: StateFlow<AssistStatusDto?> = _assistStatus.asStateFlow()
+
+    private val _assistBusy = MutableStateFlow(false)
+    val assistBusy: StateFlow<Boolean> = _assistBusy.asStateFlow()
+
+    private val _assistError = MutableStateFlow<String?>(null)
+    val assistError: StateFlow<String?> = _assistError.asStateFlow()
+
+    private val _assistCallback = MutableStateFlow<Map<String, Any?>?>(null)
+    val assistCallback: StateFlow<Map<String, Any?>?> = _assistCallback.asStateFlow()
 
     private val _activeCall = MutableStateFlow<CallSession?>(null)
     val activeCall: StateFlow<CallSession?> = _activeCall.asStateFlow()
@@ -1601,108 +1614,85 @@ class SanteViewModel(
         MedikaNetwork.sendTyping(consultationId, true)
     }
 
-    // ─── FIND DOCTORS BY CATEGORY ───────────────────────────
+    // ─── HUMAN AGENT ASSISTANCE (issue #156 — agent-only booking entry) ─────
 
-    fun findDoctorsByCategory(symptomText: String, category: String) {
-        if (symptomText.isBlank()) return
-        _intakeState.value = IntakeState.Loading
+    /** Create-or-retrieve the persistent assistance request (idempotent —
+     *  repeat taps never duplicate). preferredDoctorId is a directory
+     *  PREFERENCE the agent revalidates; never a booking. */
+    fun requestAgentAssistance(preferredDoctorId: String? = null, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            _assistBusy.value = true
+            _assistError.value = null
+            try {
+                val token = authToken ?: throw Exception("Not authenticated")
+                _assistStatus.value = MedikaNetwork.api.requestAssistance(
+                    token,
+                    AssistRequestInput(language = "ht", preferredDoctorId = preferredDoctorId)
+                )
+                onResult(true)
+            } catch (e: Exception) {
+                _assistError.value = e.localizedMessage ?: "N pa t kapab voye demann lan."
+                onResult(false)
+            } finally {
+                _assistBusy.value = false
+            }
+        }
+    }
 
+    /** Pull the honest current status (poll + on-resume; survives refresh,
+     *  app close/reopen, network loss and agent shift changes). */
+    fun refreshAgentAssistStatus(onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             try {
                 val token = authToken ?: throw Exception("Not authenticated")
-                val serverDoctors = MedikaNetwork.api.getDoctorsBySpecialty(token, category)
-
-                val availableDoctors = serverDoctors
-                    .filter { (it.is_available ?: 1) == 1 }
-                    .map { dto ->
-                        DoctorEntity(
-                            id = dto.id,
-                            name = dto.name,
-                            specialty = dto.specialty ?: category,
-                            licenseNumber = dto.license_number ?: "",
-                            location = dto.location ?: "",
-                            avatarUrl = dto.avatar_url ?: "",
-                            rating = dto.rating ?: 4.5,
-                            isAvailable = true,
-                            hospital = dto.hospital ?: "",
-                            biography = dto.biography ?: ""
-                        )
-                    }
-
-                if (availableDoctors.isEmpty()) {
-                    _intakeState.value = IntakeState.NoDoctors(category)
-                } else {
-                    _intakeState.value = IntakeState.DoctorsLoaded(availableDoctors, category)
-                }
+                _assistStatus.value = MedikaNetwork.api.getAssistStatus(token)
+                _assistCallback.value = MedikaNetwork.api.getAssistCallback(token)
+                onResult(true)
             } catch (e: Exception) {
-                _intakeState.value = IntakeState.Error("Erreur de connexion: ${e.localizedMessage}")
+                onResult(false)
             }
         }
     }
 
-    fun selectDoctorAndSendRequest(doctor: DoctorEntity, symptomText: String, category: String, transactionId: String? = null, paymentAmount: Int? = null, orderId: String? = null) {
+    /** Safe cancel while waiting/connecting (server policy enforced). */
+    fun cancelAgentAssistance(onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
+            _assistBusy.value = true
             try {
-                val profile = repository.getPatientProfile() ?: PatientProfileEntity(
-                    name = "Patient", email = "", phone = "", age = 0, gender = "Homme"
-                )
-
-                val token = authToken ?: return@launch
-                val response = MedikaNetwork.api.createConsultation(
-                    token,
-                    CreateConsultationRequest(
-                        description = symptomText,
-                        specialtyNeeded = category,
-                        urgencyLevel = "Moyenne",
-                        aiSummary = "Consultation $category - $symptomText",
-                        aiExplanation = "",
-                        doctorId = doctor.id,
-                        patientAge = profile.age,
-                        transactionId = transactionId,
-                        paymentAmount = paymentAmount,
-                        orderId = orderId
-                    )
-                )
-
-                val consultationId = response["id"] as? String ?: return@launch
-
-                repository.insertConsultation(
-                    ConsultationEntity(
-                        id = consultationId,
-                        patientName = profile.name,
-                        patientAge = profile.age,
-                        description = symptomText,
-                        specialtyNeeded = category,
-                        urgencyLevel = "Moyenne",
-                        aiSummary = "",
-                        aiExplanation = "",
-                        doctorId = doctor.id,
-                        status = "RECHERCHE_MEDECIN",
-                        // The patient is the current user — store their server user ID
-                        // so the doctor can send them ZIM messages / call invitations.
-                        patientId = currentServerUserId
-                    )
-                )
-
-                repository.insertMessage(
-                    MessageEntity(
-                        consultationId = consultationId,
-                        senderId = "system",
-                        senderName = "Medika",
-                        text = "Demande envoyee au ${doctor.name}. En attente d'acceptation..."
-                    )
-                )
-
-                _activeConsultationId.value = consultationId
-                _intakeState.value = IntakeState.Idle
+                val token = authToken ?: throw Exception("Not authenticated")
+                MedikaNetwork.api.cancelAssistance(token)
+                refreshAgentAssistStatus()
+                onResult(true)
             } catch (e: Exception) {
-                _intakeState.value = IntakeState.Error("Erreur de connexion: ${e.localizedMessage}")
+                _assistError.value = e.localizedMessage ?: "Demann an pa ka anile kounye a."
+                onResult(false)
+            } finally {
+                _assistBusy.value = false
             }
         }
     }
 
-    fun resetIntake() {
-        _intakeState.value = IntakeState.Idle
+    /** Callback request — the honest alternative when nobody is available. */
+    fun requestAgentCallback(phone: String, reason: String?, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            _assistBusy.value = true
+            _assistError.value = null
+            try {
+                val token = authToken ?: throw Exception("Not authenticated")
+                MedikaNetwork.api.requestAssistCallback(token, AssistCallbackInput(phoneNumber = phone, reason = reason))
+                _assistCallback.value = MedikaNetwork.api.getAssistCallback(token)
+                onResult(true)
+            } catch (e: Exception) {
+                _assistError.value = e.localizedMessage ?: "N pa t kapab anrejistre callback lan."
+                onResult(false)
+            } finally {
+                _assistBusy.value = false
+            }
+        }
+    }
+
+    fun clearAssistError() {
+        _assistError.value = null
     }
 
     fun setActiveConsultation(id: String?) {

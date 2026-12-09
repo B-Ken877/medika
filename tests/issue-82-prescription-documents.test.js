@@ -57,18 +57,11 @@ async function freshPatient() {
 
 async function createAcceptedConsultation({ doctorId = users.doctor.id, patient } = {}) {
   const pat = patient || (await freshPatient());
-  const created = await r.post('/api/consultations')
-    .set('Authorization', `Bearer ${pat.token}`)
-    .send({
-      description: 'Douleurs abdominales', specialtyNeeded: 'Medecine Generale',
-      urgencyLevel: 'Moyenne', doctorId, patientAge: 30,
-    });
-  expect(created.status).toBe(201);
-  const consId = created.body.id;
-  const accepted = await r.put(`/api/consultations/${consId}/accept`)
-    .set('Authorization', `Bearer ${doctorId === users.doctor.id ? token.doctor : token.doctor2}`);
-  expect(accepted.status).toBe(200);
-  return { consId, patient: pat };
+  // Issue #156: the patient booking route is retired — the accepted fixture
+  // is inserted via the repo-level helper (same contract the agent-assisted
+  // booking uses); the doctor's acceptance is part of the fixture.
+  const row = await h.createConsultationFixture({ patientId: pat.id, doctorId, status: 'EN_COURS' });
+  return { consId: row.id, patient: pat };
 }
 
 beforeAll(async () => {
@@ -193,19 +186,17 @@ describe('issue #82 — structured prescription issuance', () => {
 
   it('not-yet-active consultation (patient-chosen doctor, still RECHERCHE_MEDECIN) → legacy 404', async () => {
     const pat = await freshPatient();
-    const created = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${pat.token}`)
-      .send({ description: 'Toux', specialtyNeeded: 'Medecine Generale', doctorId: users.doctor.id });
-    expect(created.status).toBe(201);
-    expect(created.body.status).toBe('RECHERCHE_MEDECIN');
-    const res = await r.put(`/api/consultations/${created.body.id}/prescription`)
+    // Issue #156: repo-level fixture (patient-chosen doctor, still pending).
+    const created = await h.createConsultationFixture({ patientId: pat.id, doctorId: users.doctor.id });
+    expect(created.status).toBe('RECHERCHE_MEDECIN');
+    const res = await r.put(`/api/consultations/${created.id}/prescription`)
       .set('Authorization', `Bearer ${token.doctor}`) // the ASSIGNED doctor — auth passes, state fails
       .send({ items: [{ name: 'Sirop' }] });
     // Historical code preserved: non-active consultations were 404 before.
     expect(res.status).toBe(404);
     // Free the doctor's slot (issue #60): the assigned doctor declines the
     // pending request, which terminates it as REFUSE.
-    const rejected = await r.put(`/api/consultations/${created.body.id}/reject`)
+    const rejected = await r.put(`/api/consultations/${created.id}/reject`)
       .set('Authorization', `Bearer ${token.doctor}`);
     expect(rejected.status).toBe(200);
   });

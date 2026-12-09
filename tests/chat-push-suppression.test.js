@@ -100,17 +100,13 @@ describe('chat push suppression matrix', () => {
   let consId; // EN_COURS consultation patient_t1 ↔ doctor_t1
 
   beforeAll(async () => {
-    const created = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({
-        description: ' suppression fixture', specialtyNeeded: 'Medecine Generale',
-        urgencyLevel: 'Moyenne', doctorId: users.doctor.id,
-      });
-    expect(created.status).toBe(201);
-    consId = created.body.id;
-    const accepted = await r.put(`/api/consultations/${consId}/accept`)
-      .set('Authorization', `Bearer ${token.doctor}`);
-    expect(accepted.status).toBe(200);
+    // Issue #156: the patient booking route is retired — insert the accepted
+    // fixture directly via the repo-level helper (same contract the
+    // agent-assisted booking uses); doctor_t1's acceptance is part of it.
+    const row = await h.createConsultationFixture({
+      patientId: users.patient.id, doctorId: users.doctor.id, status: 'EN_COURS',
+    });
+    consId = row.id;
   });
 
   it('OFFLINE recipient → immediate, push-eligible row', async () => {
@@ -186,12 +182,20 @@ describe('chat push suppression matrix', () => {
     const webpush = (await import('web-push')).default ?? (await import('web-push'));
     const send = vi.spyOn(webpush, 'sendNotification').mockResolvedValue({ statusCode: 201 });
     await subscribeDoctor();
-    await forceDue(users.doctor.id);
     const dispatch = await import('../src/notifications/dispatch.js').then((m) => m.default ?? m);
-    const counts = await dispatch.dispatchDueNotifications({ limit: 50 });
-    expect(counts.delivered).toBeGreaterThan(0);
+    // Deliver in bounded passes: earlier matrix tests leave backoff rows in
+    // the outbox and the claim is batch-limited (limit: 50), so a single pass
+    // can spend itself entirely on those stale rows before reaching this
+    // test's row — a flaky count, not a behavior difference. The CONTRACT
+    // under test is "the unread message is not lost": keep dispatching
+    // (bounded) until the row lands delivered, then assert the push fired.
+    let row = await outboxRow(users.doctor.id, key);
+    for (let pass = 0; pass < 5 && row.status !== 'delivered'; pass++) {
+      await forceDue(users.doctor.id);
+      await dispatch.dispatchDueNotifications({ limit: 50 });
+      row = await outboxRow(users.doctor.id, key);
+    }
     expect(send).toHaveBeenCalled();
-    const row = await outboxRow(users.doctor.id, key);
     expect(row.status).toBe('delivered');
   });
 
@@ -222,14 +226,10 @@ describe('chat push suppression matrix', () => {
     // A consultation the doctor is NOT a participant of must be REJECTED
     // silently (no existence leak, no state change). patient2 owns it —
     // issue #60 forbids a second active consultation for patient_t1.
-    const stranger = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${token.patient2}`)
-      .send({
-        description: 'private consult', specialtyNeeded: 'Medecine Generale',
-        urgencyLevel: 'Moyenne',
-      });
-    expect(stranger.status).toBe(201);
-    const strangerId = stranger.body.id;
+    // Issue #156: the patient booking route is retired, so the stranger's
+    // consultation is inserted via the repo-level fixture helper.
+    const stranger = await h.createConsultationFixture({ patientId: users.patient2.id });
+    const strangerId = stranger.id;
     await hub.handleConsultationViewing(
       { id: users.doctor.id }, { consultationId: strangerId }, ws
     );

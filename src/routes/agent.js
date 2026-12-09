@@ -166,13 +166,17 @@ async function loadSessionForAgent(req, res) {
 router.get('/agent/sessions/:id', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
   const session = await loadSessionForAgent(req, res);
   if (!session) return;
-  const [patient, events, notes, attempts, entry, prRow] = await Promise.all([
+  const [patient, events, notes, attempts, entry, prRow, requestedDoctor] = await Promise.all([
     ops.patientSummaryForAgent(session.patient_id),
     ops.eventsFor(session.id),
     ops.notesFor(session.id),
     ops.callAttemptsFor(session.id),
     ops.queueEntryFor(session.id),
     paymentRequestsRepo.latestForSession(session.id),
+    // Issue #156: the doctor the PATIENT requested from the directory — a
+    // preference to revalidate (verification, specialty, availability), never
+    // a booking and never the agent's selection (chosen_doctor_id).
+    ops.requestedDoctorFor(session),
   ]);
   const consultation = session.consultation_id ? await consultationsRepo.findById(session.consultation_id) : null;
   return res.json({
@@ -204,6 +208,16 @@ router.get('/agent/sessions/:id', authenticate, requireRole(...AGENT_ROLES), gua
     // The agent's own "Submit Payment" state (pending → the member is paying;
     // paid → the consultation exists). Null when none was raised yet.
     paymentRequest: prRow ? paymentRequestsRepo.toApi(prRow) : null,
+    // The patient's expressed doctor preference (issue #156) — revalidate
+    // before presenting; the agent may offer an eligible alternative.
+    requestedDoctor: requestedDoctor ? {
+      id: requestedDoctor.id,
+      name: requestedDoctor.name,
+      specialty: requestedDoctor.specialty,
+      verificationStatus: requestedDoctor.verification_status,
+      isAvailable: (requestedDoctor.is_available ?? 1) === 1,
+      hospital: requestedDoctor.hospital,
+    } : null,
     patient: patient ? { id: patient.id, name: patient.name, phone: patient.phone, language: patient.language } : null,
     events: events.map((e) => ({ type: e.event_type, at: e.created_at, actor: e.actor_name, metadata: e.metadata })),
     notes: notes.map((n) => ({ id: n.id, content: n.content, agent: n.agent_name, at: n.created_at })),

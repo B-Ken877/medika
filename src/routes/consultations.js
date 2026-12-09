@@ -1,11 +1,12 @@
 /**
  * Consultations + messages + consultation notes routes.
  *
- * Payment gating: when REQUIRE_PAYMENT is active, POST /api/consultations
- * requires a server-side VERIFIED payment (MonCash retrieve or the strictly
- * isolated simulation) owned by the requesting patient, matching the specialty
- * price and not already consumed by another consultation. Clients already send
- * orderId/transactionId — the legacy server ignored them (audit C5).
+ * Consultation creation is AGENT-ASSISTED ONLY (issue #156): the patient-role
+ * POST /api/consultations endpoint is retired and answers a typed refusal
+ * pointing to the human-assistance flow. The authorized creation path is the
+ * internal agent-assisted booking contract (src/agent-assisted-booking.js),
+ * guarded by the #151 payment controls (server-verified payment, four-eyes
+ * review, one-active referees, transaction-reference uniqueness).
  */
 'use strict';
 
@@ -15,19 +16,15 @@ const { v4: uuidv4 } = require('uuid');
 const consultationsRepo = require('../repos/consultations');
 const attachmentsRepo = require('../repos/attachments');
 const usersRepo = require('../repos/users');
-const paymentsRepo = require('../repos/payments');
-const specialtiesRepo = require('../repos/specialties');
 const notesRepo = require('../repos/notes');
 const prescriptionsRepo = require('../repos/prescriptions');
 const walletRepo = require('../repos/wallet');
 const lifecycle = require('../consultation-lifecycle');
 const notifications = require('../notifications/emit');
 const { query } = require('../db');
-const moncash = require('../moncash');
-const { simulatedTransactionId, simulatedRetrieveByOrderId } = require('../simulated-payment');
-const { config, simulationAllowed } = require('../config');
+const { config } = require('../config');
 const { authenticate, requireRole } = require('../auth');
-const { badRequest, notFound, paymentRequired, conflict, serviceUnavailable } = require('../errors');
+const { badRequest, notFound, conflict, serviceUnavailable } = require('../errors');
 const {
   createAttachmentMiddleware,
   storePrivateAttachment,
@@ -51,342 +48,28 @@ function notifyConsultationUpdate(req, consultation) {
   if (consultation.doctor_id) hub.publishToUser(consultation.doctor_id, event);
 }
 
-// ─── POST /api/consultations ─────────────────────────────────────────────────
-
-router.post('/consultations', authenticate, requireRole('patient'), async (req, res, next) => {
-  try {
-    const { description, specialtyNeeded, urgencyLevel, aiSummary, aiExplanation, doctorId, patientAge, transactionId, paymentAmount, orderId } = req.body || {};
-    const id = 'cons_' + uuidv4().substring(0, 8);
-
-    const patient = await usersRepo.findById(req.user.id);
-    if (!patient) return res.status(401).json({ error: 'Invalid token' });
-
-    const specialty = specialtyNeeded || 'Medecine Generale';
-    const price = await specialtiesRepo.priceFor(specialty);
-
-    // ── One-active-consultation invariant (issue #60) ──────────────────────
-    // Fast-fail pre-checks (the DB partial unique indexes remain the
-    // authoritative referee for true concurrent races — see the 23505
-    // handling below). A patient with a blocking consultation is pointed
-    // back to it — UNLESS this request carries the very payment that bought
-    // it (issue #40 replay: double-tap / retry must return the SAME
-    // consultation, never a 409 and never a duplicate). A patient explicitly
-    // picking a doctor who already holds a blocking consultation gets the
-    // honest "doctor busy" answer.
-    const existingActive = await consultationsRepo.findActiveForPatient(req.user.id);
-    if (existingActive) {
-      const replayed = await tryReplayActivePayment({
-        active: existingActive, patientId: req.user.id, orderId, transactionId,
-      });
-      if (replayed) {
-        return res.json({ ...consultationsRepo.consToApi(replayed), payment_replayed: true });
-      }
-      return res.status(409).json({
-        error: 'Ou gen deja yon konsiltasyon aktif. Fini oswa tann li anvan w kreye yon lòt.',
-        existing_id: existingActive.id,
-        existing_status: existingActive.status,
-      });
-    }
-    if (doctorId) {
-      const doctorActive = await consultationsRepo.findActiveForDoctor(String(doctorId));
-      if (doctorActive) {
-        return res.status(409).json({
-          error: 'Doktè sa a okipe deja yon konsiltasyon. Chwazi yon lòt doktè oswa eseye pi ta.',
-          existing_id: doctorActive.id,
-        });
-      }
-    }
-
-    // ── Payment gate (audit C5 fix) ───────────────────────────────────────────
-    let payment = null;
-    if (config.requirePayment) {
-      if (!orderId && !transactionId) {
-        return res.status(402).json({ error: 'Paiement requis pour creer une consultation' });
-      }
-      payment = await resolveVerifiedPayment({
-        patientId: req.user.id,
-        orderId: orderId || null,
-        transactionId: transactionId || null,
-        requiredAmount: price,
-        // Issue #77: the authenticated user decides simulation authorization —
-        // the global form is always false on production, which blocked beta
-        // allowlisted testers at consultation continuation (RC4).
-        user: req.user,
-      });
-      if (payment.error) {
-        // Issue #40 — idempotent replay: the SAME verified payment already
-        // created a consultation for THIS patient (double-click, refresh or
-        // a retry of the same logical intent). The payment row is proven to
-        // belong to the requester (checked in resolveVerifiedPayment), so
-        // the consultation it bought IS this patient's request. Return it
-        // instead of a confusing 409 — never create a duplicate.
-        if (payment.errorStatus === 409 && payment.row && payment.row.consultation_id) {
-          const existing = await consultationsRepo.findById(payment.row.consultation_id);
-          if (existing && existing.patient_id === req.user.id) {
-            return res.json({ ...consultationsRepo.consToApi(existing), payment_replayed: true });
-          }
-        }
-        return res.status(payment.errorStatus || 402).json({ error: payment.error });
-      }
-    }
-
-    let consultation;
-    try {
-      consultation = await consultationsRepo.create({
-        id,
-        patient_id: req.user.id,
-        patient_name: patient.name,
-        patient_age: patientAge === undefined ? null : (parseInt(patientAge, 10) || null),
-        doctor_id: doctorId || null,
-        description,
-        specialty_needed: specialty,
-        urgency_level: urgencyLevel || 'Moyenne',
-        ai_summary: aiSummary || '',
-        ai_explanation: aiExplanation || '',
-      });
-    } catch (err) {
-      // Issue #60: the partial unique indexes are the authoritative referee —
-      // a concurrent request won the contested slot between the pre-check and
-      // this INSERT. Respond 409 with the right explanation; the verified
-      // payment was NOT attached, so nothing was consumed.
-      if (err && err.code === '23505') {
-        if (err.constraint_scope === 'doctor') {
-          // The patient-choice doctor's slot was taken by a simultaneous
-          // booking — the clear "doctor is currently busy" answer.
-          return res.status(409).json({
-            error: 'Doktè sa a okipe deja yon konsiltasyon. Chwazi yon lòt doktè oswa eseye pi ta.',
-          });
-        }
-        const winner = await consultationsRepo.findActiveForPatient(req.user.id);
-        if (winner) {
-          // Same-payment race (issue #40): replay instead of 409.
-          if (payment && payment.row) {
-            const replayed = await tryReplayActivePayment({
-              active: winner, patientId: req.user.id, orderId, transactionId,
-            });
-            if (replayed) {
-              return res.json({ ...consultationsRepo.consToApi(replayed), payment_replayed: true });
-            }
-          }
-          return res.status(409).json({
-            error: 'Ou gen deja yon konsiltasyon aktif. Fini oswa tann li anvan w kreye yon lòt.',
-            existing_id: winner.id,
-            existing_status: winner.status,
-          });
-        }
-        return res.status(409).json({ error: 'Ou gen deja yon konsiltasyon aktif.' });
-      }
-      throw err;
-    }
-
-    if (payment && payment.row) {
-      const attached = await paymentsRepo.attachToConsultation(payment.row.id, id);
-      if (!attached) {
-        // Lost the race → the same payment already bought another consultation.
-        // Remove the just-created (duplicate) consultation and replay the
-        // winner: the payment belongs to THIS patient, so the consultation it
-        // bought is their own request (issue #40 — no duplicate, no 409).
-        await consultationsRepo.adminDelete(id);
-        const winner = await paymentsRepo.findByOrderId(payment.row.order_id);
-        if (winner && winner.consultation_id) {
-          const existing = await consultationsRepo.findById(winner.consultation_id);
-          if (existing && existing.patient_id === req.user.id) {
-            return res.json({ ...consultationsRepo.consToApi(existing), payment_replayed: true });
-          }
-        }
-        return res.status(409).json({ error: 'Ce paiement a deja ete utilise pour une autre consultation' });
-      }
-    }
-
-    // Issue #25: route the request — the patient-picked doctor (or the best
-    // eligible available doctor) receives a one-hour offer; when nobody is
-    // eligible the request parks in a retryable waiting state.
-    //
-    // Issue #79: routing runs AFTER the consultation INSERT and the payment
-    // attach have committed. A routing failure must NEVER turn a persisted
-    // booking into a 500 "failed" response — that false failure is what made
-    // beta bookings look lost ("payment succeeds but no consultation") while
-    // the consultation actually existed. Fall back to the waiting state,
-    // which the existing deadline processor retries on every list read
-    // (REROUTE_RETRY_MINUTES) — the offer goes out moments later, and the
-    // patient always gets the honest 201 with their consultation.
-    let routed;
-    try {
-      routed = await lifecycle.routeNewConsultation(consultation, {
-        patientChoiceDoctorId: doctorId || null,
-      });
-    } catch (routingErr) {
-      console.error('[consultations] post-commit routing failed:', id, routingErr.code || routingErr.constructor?.name);
-      try {
-        routed = await lifecycle.parkInWaiting(id);
-      } catch (parkErr) {
-        // Even parking failed — still return the persisted consultation.
-        // The deadline processor's waiting-state retries will pick it up.
-        console.error('[consultations] waiting-state fallback failed:', id, parkErr.code || parkErr.constructor?.name);
-        routed = { consultation, waiting: true, events: [] };
-      }
-    }
-
-    const api = consultationsRepo.consToApi(routed.consultation);
-    const hub = req.app.locals.hub;
-    if (hub) {
-      const newNotif = { type: 'consultation:new', id, patientName: patient.name, description, specialtyNeeded: specialty, urgencyLevel: urgencyLevel || 'Moyenne' };
-      hub.publishToUser(req.user.id, newNotif);
-      // Targeted offer — the request is no longer broadcast to every doctor.
-      if (routed.offeredTo) {
-        hub.publishToUser(routed.offeredTo.id, newNotif);
-      }
-    }
-
-    // Issue #36: durable notifications AFTER the creation + routing commit.
-    // Fire-and-forget (emit never throws) — a notification failure can never
-    // break consultation creation. The patient's copy is generic; the offer
-    // goes ONLY to the committed offer holder with a safe deep link.
-    notifications.emit({
-      userId: req.user.id,
-      eventType: 'consultation:submitted',
-      idempotencyKey: `consultation:${id}:submitted`,
-      ...notifications.COPY.consultationSubmitted,
-    });
-    if (routed.offeredTo) {
-      notifications.emit({
-        userId: routed.offeredTo.id,
-        eventType: 'consultation:offer',
-        idempotencyKey: `consultation:${id}:offer:${routed.offeredTo.id}`,
-        ...notifications.COPY.consultationOffer,
-      });
-    }
-    res.status(201).json(api);
-  } catch (err) {
-    next(err);
-  }
+// ─── POST /api/consultations — RETIRED (issue #156) ──────────────────────────
+//
+// The human Medika agent is now the ONLY consultation entry point (issue #156,
+// superseding the self-service intake that #151 had kept). A patient-role
+// client can no longer create a consultation directly — neither from the
+// current PWA/Android builds, nor from an old install, a stale deep link, or
+// a crafted request. This endpoint keeps its exact path and answers with a
+// consistent, typed business-rule refusal that points the patient to the
+// human-assistance flow, so old clients degrade honestly instead of 404ing.
+//
+// The authorized creation path is INTERNAL: the agent-assisted booking
+// contract (src/agent-assisted-booking.js) — reached only after the #151
+// payment controls pass (verified payment, four-eyes review, one-active
+// referees). It never routes through this HTTP endpoint, so refusing it
+// cannot block the agent workflow, doctor acceptance, or admin operations.
+router.post('/consultations', authenticate, requireRole('patient'), (req, res) => {
+  return res.status(403).json({
+    error: 'Konsiltasyon yo kreye sèlman avèk èd yon ajan Medika kounye a. Tape "Pale ak yon ajan Medika" pou mande yon ajan — ajan an ap ranpli tout bagay avèk ou.',
+    agentAssisted: true,
+    assistancePath: '/app/assist',
+  });
 });
-
-/**
- * Resolve + verify a payment for consultation creation.
- * Order of operations mirrors the Android flow (orderId authoritative, with
- * transactionId as fallback). Verification ALWAYS goes through the provider
- * (or the isolated simulation) — client-supplied metadata is never trusted.
- */
-async function resolveVerifiedPayment({ patientId, orderId, transactionId, requiredAmount, user }) {
-  let row = orderId ? await paymentsRepo.findByOrderId(String(orderId)) : null;
-
-  if (!row && transactionId) {
-    // Payment created outside our records? Query the provider by transactionId
-    // and register it from the verified provider response.
-    // Issue #77: per-user simulation authorization (never the global form —
-    // it is false on every production deployment).
-    if (!moncash.moncashConfigured() && !simulationAllowed(user)) {
-      return { error: 'Paiement non verifiable (provider non configure)', errorStatus: 503 };
-    }
-    const verified = simulationAllowed(user)
-      ? simulatedRetrieveByTransaction(transactionId)
-      : await moncash.retrieveByTransactionId(String(transactionId));
-    if (!verified || verified.status !== 'completed' || !verified.reference) {
-      return { error: 'Paiement non verifie' };
-    }
-    row = await paymentsRepo.create({
-      order_id: String(verified.reference),
-      patient_id: patientId,
-      amount: verified.amount || requiredAmount,
-      simulated: simulationAllowed(user),
-    });
-    if (row) row = await paymentsRepo.markVerified(row.id, {
-      transaction_id: verified.transactionId,
-      verified_amount: verified.amount,
-      provider_raw: verified.raw,
-      simulated: simulationAllowed(user),
-    });
-  }
-
-  if (!row) return { error: 'Paiement introuvable' };
-  if (row.patient_id && row.patient_id !== patientId) {
-    return { error: 'Paiement non associe a ce compte' };
-  }
-  if (row.consultation_id) {
-    // Issue #40: include the row so the caller can attempt an idempotent
-    // replay (same verified payment, same patient → same consultation).
-    return { error: 'Ce paiement a deja ete utilise pour une autre consultation', errorStatus: 409, row };
-  }
-
-  if (row.status !== 'PAID') {
-    // Verify against the provider now (per-user simulation authorization —
-    // issue #77; the row's own `simulated` flag must also agree).
-    if (simulationAllowed(user) && row.simulated) {
-      const verified = simulatedRetrieveByOrderId(row.order_id);
-      if (!verified || verified.status !== 'completed') return { error: 'Paiement non complete' };
-      row = await paymentsRepo.markVerified(row.id, {
-        transaction_id: verified.transactionId,
-        verified_amount: verified.amount,
-        provider_raw: null,
-        simulated: true,
-      });
-    } else {
-      if (!moncash.moncashConfigured()) {
-        return { error: 'Verification de paiement non configuree', errorStatus: 503 };
-      }
-      const verified = await moncash.retrieveByOrderId(row.order_id);
-      if (!verified || verified.status !== 'completed') {
-        await paymentsRepo.markFailed(row.id, verified?.raw || null);
-        return { error: 'Paiement non verifie aupres du fournisseur' };
-      }
-      if (verified.reference && String(verified.reference) !== String(row.order_id)) {
-        return { error: 'Reference de paiement incoherente' };
-      }
-      row = await paymentsRepo.markVerified(row.id, {
-        transaction_id: verified.transactionId,
-        verified_amount: verified.amount,
-        provider_raw: verified.raw,
-        simulated: false,
-      });
-    }
-  }
-
-  // Amount check against the server-side price (underpayment is rejected).
-  const paid = row.verified_amount ?? row.amount;
-  if (!Number.isFinite(paid) || paid < requiredAmount) {
-    return { error: `Montant paye insuffisant (requis: ${requiredAmount} HTG)` };
-  }
-  return { row };
-}
-
-/**
- * Issue #40 replay preserved under the issue #60 one-active invariant.
- * When the patient's blocking consultation was bought by THIS request's
- * payment (double-tap, refresh, retry), the existing consultation is
- * returned instead of a 409. Strictly LOCAL resolution — never a provider
- * call: the payment row must be verified (PAID), owned by the requesting
- * patient, and attached to the active consultation — or attaching within a
- * short bounded window (a racing same-payment request sits between its
- * INSERT and its attach for only milliseconds). Returns the consultation
- * row to replay, or null (→ ordinary conflict answer; an unattached payment
- * is never consumed by this path).
- */
-async function tryReplayActivePayment({ active, patientId, orderId, transactionId }) {
-  if (!orderId && !transactionId) return null;
-  let row = null;
-  if (orderId) row = await paymentsRepo.findByOrderId(String(orderId));
-  if (!row && transactionId) row = await paymentsRepo.findByTransactionId(String(transactionId));
-  if (!row || row.patient_id !== patientId || row.status !== 'PAID') return null;
-  if (row.consultation_id === active.id) return active;
-  if (row.consultation_id) return null; // this payment bought a different consultation
-  // Verified, owned, not yet attached → raced double-tap. The winner request
-  // attaches this very payment right after its INSERT; poll briefly.
-  for (let i = 0; i < 10; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    const fresh = orderId
-      ? await paymentsRepo.findByOrderId(String(orderId))
-      : await paymentsRepo.findByTransactionId(String(transactionId));
-    if (fresh && fresh.status === 'PAID' && fresh.consultation_id === active.id) return active;
-  }
-  return null;
-}
-
-// Simulation-mode retrieval helpers (STRICTLY isolated: non-production +
-// sandbox + explicit PAYMENT_SIMULATION — enforced by config.assertProductionSafety).
-function simulatedRetrieveByTransaction(transactionId) {
-  return { reference: null, transactionId: String(transactionId), amount: null, status: 'completed', raw: { simulated: true } };
-}
 
 // ─── GET routes ──────────────────────────────────────────────────────────────
 

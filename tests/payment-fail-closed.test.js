@@ -89,8 +89,28 @@ describe('client-supplied simulation flags are never trusted', () => {
   });
 });
 
+// ISSUE #156 RETARGET: the patient self-service POST /api/consultations is
+// RETIRED. Fail-closed here means a crafted patient request can never buy
+// anything at all: the retired route answers a typed 403 refusal
+// (agentAssisted:true) BEFORE any payment resolution runs, so no payments row
+// is ever created or consumed by client input. The real booking path is the
+// agent-assisted contract, which this worker (simulation disabled) cannot
+// reach either — the request-raise/confirm paths fail closed with 503.
 describe('payment gating stays intact without simulation', () => {
-  it('a fabricated client-side transaction id cannot buy a consultation (fail closed)', async () => {
+  it('a patient POST /api/consultations without payment metadata is refused (403 agentAssisted) — a crafted request can never buy anything', async () => {
+    const res = await r.post('/api/consultations')
+      .set('Authorization', `Bearer ${token.patient}`)
+      .send({ description: 'mal de tete', specialtyNeeded: 'Medecine Generale', urgencyLevel: 'Moyenne' });
+    expect(res.status).toBe(403);
+    expect(res.body.agentAssisted).toBe(true);
+    expect(res.body.assistancePath).toBe('/app/assist');
+    // And no consultation was created for the patient.
+    const list = await r.get('/api/consultations').set('Authorization', `Bearer ${token.patient}`);
+    expect(list.status).toBe(200);
+    expect((list.body || []).some((c) => c.description === 'mal de tete')).toBe(false);
+  });
+
+  it('a fabricated client-side transaction id cannot create a consultation — 403 agentAssisted AND zero payments rows consumed', async () => {
     const res = await r.post('/api/consultations')
       .set('Authorization', `Bearer ${token.patient}`)
       .send({
@@ -101,20 +121,32 @@ describe('payment gating stays intact without simulation', () => {
         paymentAmount: 750,
         orderId: 'MC_fabricated',
       });
-    // Unknown order + client-supplied transaction id → the server tries the
-    // provider path (never trusts the client) → no credentials → 503.
-    expect(res.status).toBe(503);
+    // The retired route refuses BEFORE any payment resolution runs — the
+    // client payload (fabricated transaction id included) is never processed.
+    expect(res.status).toBe(403);
+    expect(res.body.agentAssisted).toBe(true);
+
+    // Zero payments rows were created or consumed by the attempt: no row for
+    // the fabricated order id, and nothing PAID / attached to a consultation
+    // for the patient (pre-existing PENDING rows from earlier tests in this
+    // file stay unconsumed).
+    const { query } = await import('../src/db.js').then((m) => (m.default ?? m));
+    const { rows } = await query(
+      `SELECT
+         count(*) FILTER (WHERE order_id = $1) AS fabricated,
+         count(*) FILTER (WHERE patient_id = $2 AND status = 'PAID') AS paid,
+         count(*) FILTER (WHERE patient_id = $2 AND consultation_id IS NOT NULL) AS consumed
+       FROM payments`,
+      ['MC_fabricated', users.patient.id],
+    );
+    expect(Number(rows[0].fabricated)).toBe(0);
+    expect(Number(rows[0].paid)).toBe(0);
+    expect(Number(rows[0].consumed)).toBe(0);
+
     // And no consultation was created for the patient.
     const list = await r.get('/api/consultations').set('Authorization', `Bearer ${token.patient}`);
     expect(list.status).toBe(200);
     expect((list.body || []).some((c) => c.description === 'ezzay')).toBe(false);
-  });
-
-  it('consultation without any payment metadata is still rejected (402)', async () => {
-    const res = await r.post('/api/consultations')
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({ description: 'mal de tete', specialtyNeeded: 'Medecine Generale', urgencyLevel: 'Moyenne' });
-    expect(res.status).toBe(402);
   });
 });
 

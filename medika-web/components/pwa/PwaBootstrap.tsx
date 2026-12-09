@@ -77,13 +77,11 @@ function isFullScreenInteractionPage(pathname: string | null): boolean {
   //   (the call subpath was missed before and the banner floated over the
   //   mic/camera controls)
   // - /app/tickets/<id>[/call] — same surfaces for pharmacy tickets
-  // - /app/consult — the consultation intake form: its Kontinye / payment
-  //   CTAs sit at the bottom edge exactly where the banner floats, and the
-  //   E2E run could not advance the booking without dismissing it
+  // - (/app/consult was removed with issue #156: the self-service intake is
+  //   retired; the route now redirects to /app/assist)
   return (
     /^\/app\/consultations\/[^/]+(\/call)?$/.test(pathname) ||
-    /^\/app\/tickets\/[^/]+(\/call)?$/.test(pathname) ||
-    /^\/app\/consult$/.test(pathname)
+    /^\/app\/tickets\/[^/]+(\/call)?$/.test(pathname)
   );
 }
 

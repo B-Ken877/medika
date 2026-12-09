@@ -6,13 +6,14 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { CalendarCheck, ChevronRight, ClipboardList, Stethoscope } from "lucide-react";
+import { CalendarCheck, ChevronRight, ClipboardList } from "lucide-react";
 import { useAuth } from "@/lib/auth/context";
 import { getConsultations } from "@/lib/api/endpoints";
 import type { Consultation } from "@/lib/api/types";
 import { formatDateTime } from "@/lib/format";
 import { specialtyLabel } from "@/lib/labels";
 import { Avatar, EmptyState, ErrorAlert, SkeletonRows, StatusBadge } from "@/components/ui/primitives";
+import StartConsultation from "@/components/consultation/StartConsultation";
 
 type Tab = "all" | "active" | "done";
 
@@ -61,11 +62,9 @@ export default function ConsultationsPage() {
           <h1 className="page-title">Istwa konsiltasyon</h1>
           <p className="muted small">{consultations?.length ?? "..."} konsiltasyon an total</p>
         </div>
-        {!isDoctor && (
-          <Link href="/app/consult" className="btn btn-primary btn-sm">
-            <Stethoscope size={15} aria-hidden /> Nouvo
-          </Link>
-        )}
+        {/* Issue #156: the ONLY entry is the human agent — create/retrieve
+            the assistance request and open /app/assist. No manual path. */}
+        {!isDoctor && <StartConsultation compact />}
       </div>
 
       <div className="tabs" role="tablist" aria-label="Filtè konsiltasyon yo">
@@ -91,14 +90,10 @@ export default function ConsultationsPage() {
             description={
               isDoctor
                 ? "Aksepte yon demann sou tablo travay ou pou w ka wè li isit."
-                : "Kòmanse premye konsiltasyon ou ak yon doktè kounye a."
+                : "Pale ak yon ajan Medika — n ap ede w jwenn doktè ki bon pou ou."
             }
             action={
-              !isDoctor ? (
-                <Link href="/app/consult" className="btn btn-primary">
-                  Kòmanse yon konsiltasyon
-                </Link>
-              ) : undefined
+              !isDoctor ? <StartConsultation /> : undefined
             }
           />
         </div>

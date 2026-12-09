@@ -57,17 +57,13 @@ async function freshPatient() {
 
 async function consultationWithPrescription({ patient: pat } = {}) {
   const p = pat || (await freshPatient());
-  const created = await r.post('/api/consultations')
-    .set('Authorization', `Bearer ${p.token}`)
-    .send({
-      description: 'Douleurs abdominales', specialtyNeeded: 'Medecine Generale',
-      urgencyLevel: 'Moyenne', doctorId: users.doctor.id, patientAge: 30,
-    });
-  expect(created.status).toBe(201);
-  const consId = created.body.id;
-  const accepted = await r.put(`/api/consultations/${consId}/accept`)
-    .set('Authorization', `Bearer ${token.doctor}`);
-  expect(accepted.status).toBe(200);
+  // Issue #156: the patient booking route is retired — the accepted fixture
+  // is inserted via the repo-level helper (same contract the agent-assisted
+  // booking uses); only the prescription is issued through the doctor route.
+  const row = await h.createConsultationFixture({
+    patientId: p.id, patientName: p.name, doctorId: users.doctor.id, status: 'EN_COURS',
+  });
+  const consId = row.id;
   const issued = await r.put(`/api/consultations/${consId}/prescription`)
     .set('Authorization', `Bearer ${token.doctor}`)
     .send({ items: ITEMS, general_instructions: 'Repos et hydratation.' });

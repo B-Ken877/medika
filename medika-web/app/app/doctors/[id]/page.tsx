@@ -13,9 +13,10 @@
  *    missing optional fields are simply omitted, and the "Verifye" badge is
  *    grounded in the server's explicit verification_status (issue #32),
  *    never in a populated license string;
- *  - the selected doctor ID is the source of truth when continuing — the
- *    CTA links to /app/consult?doctor=<id> where the full symptom/urgency
- *    intake is STILL required (the profile never bypasses medical intake);
+ *  - issue #156: the CTA requests HUMAN AGENT assistance carrying this
+ *    doctor as a PREFERENCE (recorded server-side, revalidated by the agent
+ *    — verification, specialty, availability). The directory never books:
+ *    viewing or requesting a doctor never implies a confirmed consultation;
  *  - loading, API errors, unknown/deactivated doctors and stale availability
  *    all have distinct, honest states.
  */
@@ -38,9 +39,9 @@ import type { SpecialtyPrice, User } from "@/lib/api/types";
 import { ApiError } from "@/lib/api/client";
 import { formatCurrency } from "@/lib/format";
 import { specialtyLabel } from "@/lib/labels";
+import { useStartAgentAssistance } from "@/components/consultation/StartConsultation";
 import { Avatar, ErrorAlert, Spinner } from "@/components/ui/primitives";
 import { VerifiedBadge } from "@/components/ui/VerifiedBadge";
-import { hasConsultDraft } from "@/lib/consult-draft";
 
 export default function DoctorProfilePage() {
   const { id } = useParams<{ id: string }>();
@@ -53,12 +54,9 @@ export default function DoctorProfilePage() {
   const [prices, setPrices] = useState<SpecialtyPrice[]>([]);
   /** Bumped by the retry button to re-run the bootstrap effect. */
   const [retryNonce, setRetryNonce] = useState(0);
-  /** Issue #40: true when the patient arrived with a live consult draft. */
-  const [resumeFromConsult, setResumeFromConsult] = useState(false);
-
-  useEffect(() => {
-    setResumeFromConsult(hasConsultDraft());
-  }, []);
+  /** Issue #156: one action — request agent assistance with this doctor as
+   *  a preference. No manual intake alternative exists anymore. */
+  const { start: startAgentAssistance, starting: agentStarting, error: agentError } = useStartAgentAssistance();
 
   useEffect(() => {
     if (!token || !doctorId) return;
@@ -254,23 +252,26 @@ export default function DoctorProfilePage() {
           )}
         </div>
         <p className="tiny muted" style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 8 }}>
-          <MessageSquareText size={13} aria-hidden /> Avan peman an, w ap dekri sentòm ou epi chwazi nivo ijans yo.
+          <MessageSquareText size={13} aria-hidden /> Yon ajan Medika ap verifye
+          disponiblite ak verifikasyon doktè sa a avè ou — ou ka mande yon lòt si l pa dispo.
         </p>
-        {/* Issue #40: arriving from the consult flow (a live draft exists) the
-            CTA CONTINUES that consultation — resume=1 restores the intake and
-            jumps to the pre-payment review. A fresh visit starts the normal
-            full intake, as required. */}
-        <Link
-          href={
-            resumeFromConsult
-              ? `/app/consult?doctor=${encodeURIComponent(doctor.id)}&resume=1`
-              : `/app/consult?doctor=${encodeURIComponent(doctor.id)}`
-          }
+        {/* Issue #156: the ONLY booking path is the human agent. This CTA
+            requests assistance and records {doctor.id} as the patient's
+            PREFERENCE (server-validated; the agent rechecks verification,
+            specialty and availability, and may offer an eligible
+            alternative). Nothing is booked from the directory. */}
+        <button
+          type="button"
           className="btn btn-primary btn-block btn-lg mt-2 dp-cta"
+          disabled={agentStarting}
+          onClick={() => void startAgentAssistance(doctor.id)}
         >
-          {resumeFromConsult ? "Kontinye konsiltasyon an" : "Kòmanse konsiltasyon ak doktè sa a"}{" "}
+          {agentStarting ? "N ap prepare apèl la…" : "Pale ak yon ajan sou doktè sa a"}{" "}
           <ChevronRight size={16} aria-hidden />
-        </Link>
+        </button>
+        {agentError && (
+          <p className="tiny" role="alert" style={{ color: "var(--danger)" }}>{agentError}</p>
+        )}
       </section>
     </div>
   );

@@ -998,8 +998,8 @@ export default function ConsultationChatPage() {
       {refused && (
         <div className="alert alert-error" style={{ margin: 12, marginBottom: 0 }} role="status">
           Demann sa a refize. Ou ka{" "}
-          <Link href="/app/consult" className="nowrap">
-            kreye yon nouvo konsiltasyon
+          <Link href="/app/assist" className="nowrap">
+            pale ak yon ajan Medika pou w ka kreye yon lòt
           </Link>
           .
         </div>
@@ -1007,8 +1007,8 @@ export default function ConsultationChatPage() {
       {expired && (
         <div className="alert alert-error" style={{ margin: 12, marginBottom: 0 }} role="status">
           Konsiltasyon sa a ekspire otomatikman apre 5 zè. Istorik mesaj yo konsève. Ou ka{" "}
-          <Link href="/app/consult" className="nowrap">
-            kreye yon nouvo konsiltasyon
+          <Link href="/app/assist" className="nowrap">
+            pale ak yon ajan Medika pou w ka kreye yon lòt
           </Link>
           .
         </div>

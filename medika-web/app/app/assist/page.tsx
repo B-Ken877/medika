@@ -10,7 +10,8 @@
  * accepted; telephone callback transport stays visibly unavailable until a
  * PSTN provider is configured (documented blocker — no simulated calls).
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth/context";
 import {
   requestAssistance, getAssistStatus, cancelAssistance,
@@ -30,8 +31,24 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export default function AssistPage() {
+  // useSearchParams needs a Suspense boundary under static prerendering.
+  return (
+    <Suspense
+      fallback={
+        <main className="page">
+          <section className="panel" aria-busy="true"><p>N ap chaje ekran asistans lan…</p></section>
+        </main>
+      }
+    >
+      <AssistScreen />
+    </Suspense>
+  );
+}
+
+function AssistScreen() {
   const { token, user } = useAuth();
   const { socket } = useSocket();
+  const searchParams = useSearchParams();
   const [status, setStatus] = useState<AssistStatus | null>(null);
   const [callback, setCallback] = useState<AssistCallback | { status: "none" } | null>(null);
   const [phone, setPhone] = useState("");
@@ -42,6 +59,10 @@ export default function AssistPage() {
   const audioRef = useRef<AssistAudioSession | null>(null);
   const [micOn, setMicOn] = useState(true);
   const [callSeconds, setCallSeconds] = useState(0);
+  /** ?doctor= — the patient-requested doctor PREFERENCE (issue #156), from
+   *  the retired /app/consult deep link or the doctor-directory CTA. */
+  const doctorParam = searchParams.get("doctor");
+  const autoRequested = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!token) return;
@@ -55,6 +76,25 @@ export default function AssistPage() {
   }, [token]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  // Issue #156: arriving here IS the request. A deep link with ?doctor=
+  // (retired /app/consult redirect or the doctor-directory CTA) creates or
+  // retrieves the assistance request ONCE, carrying the doctor preference —
+  // which the agent revalidates; it is never a booking. The request is
+  // idempotent server-side, so a refresh or repeat visit never duplicates.
+  useEffect(() => {
+    if (!token || autoRequested.current) return;
+    autoRequested.current = true;
+    if (!doctorParam) return;
+    void (async () => {
+      try {
+        setStatus(await requestAssistance(token, { preferredDoctorId: doctorParam }));
+        setCallback(await getCurrentCallback(token));
+      } catch (err) {
+        if (err instanceof ApiError && err.status !== 401) setError(err.message);
+      }
+    })();
+  }, [token, doctorParam]);
   // Poll while waiting — WS events (assist:queued/connected) make it instant
   // when they arrive; the poll guarantees convergence (brief #7 realtime).
   useEffect(() => {

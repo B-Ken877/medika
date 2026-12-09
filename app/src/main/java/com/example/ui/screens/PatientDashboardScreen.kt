@@ -446,11 +446,13 @@ private fun QuickActionsRow(onNavigate: (String) -> Unit) {
             .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
+        // Issue #156: the ONLY new-consultation action — request a real
+        // human Medika agent (no self-service intake in the app anymore).
         QuickActionItem(
-            label = "Nouvelle\nConsultation",
+            label = "Pale ak yon\najan Medika",
             icon = Icons.Default.Add,
             backgroundColor = PrimaryGreen,
-            onClick = { onNavigate("intake") },
+            onClick = { onNavigate("assist") },
         )
         QuickActionItem(
             label = "Mes\nConsultations",
@@ -539,7 +541,7 @@ private fun EmptyConsultationsState(onNavigate: (String) -> Unit) {
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Commencez votre première consultation\navec un médecin maintenant",
+            text = "Yon ajan Medika ap ede w jwenn doktè ki bon pou ou\nepi fin peman ou — kounye a",
             style = MaterialTheme.typography.bodySmall,
             color = TextTertiary,
             textAlign = TextAlign.Center,
@@ -547,8 +549,8 @@ private fun EmptyConsultationsState(onNavigate: (String) -> Unit) {
         )
         Spacer(modifier = Modifier.height(20.dp))
         AnimatedButton(
-            onClick = { onNavigate("intake") },
-            text = "Commencer une consultation",
+            onClick = { onNavigate("assist") },
+            text = "Pale ak yon ajan Medika",
         )
     }
 }
