@@ -77,4 +77,14 @@ describe("assist screen is a direct in-app call (no callback-first)", () => {
     expect(assist).toContain("8_000");
     expect(assist).toContain("Anile demann lan");
   });
+
+  it("wrap-up is recoverable: a fresh consultation starts a NEW session", () => {
+    // The ended-call screen offers an explicit way forward — and the backend
+    // completes the wrap_up session instead of returning it (direct-call fix).
+    expect(assist).toContain("Kòmanse yon nouvo konsiltasyon");
+    expect(assist).toContain("startNewRequest");
+    const lifecycle = read("../../src/agent-lifecycle.js");
+    expect(lifecycle).toContain("existing.status === 'wrap_up'");
+    expect(lifecycle).toContain("outcome: 'patient_disconnected'");
+  });
 });
