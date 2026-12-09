@@ -3491,3 +3491,200 @@ ol.events li { padding: 0.15rem 0; font-size: 0.9rem; color: var(--muted, #6b728
 @media (max-width: 480px) {
   .zego-call-host.live { height: clamp(320px, 55vh, 520px); }
 }
+
+/* ─── Agent console (agent dashboard redesign — CRM-grade, Zendesk/Salesforce
+   idiom). Design-only: every string/handler from the original page is kept.
+   Reuses the global token system (green-*, gray-*, surface, radius, shadow). */
+.agent-console { max-width: 1120px; margin: 0 auto; }
+.agent-console .page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.agent-console .page-head h1 { margin: 0; }
+.agent-console .page-head .muted { margin: 0; }
+.agent-console .banner { margin-bottom: 16px; }
+
+.console-card {
+  background: var(--surface);
+  border: 1px solid var(--gray-200);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(23, 43, 58, 0.06));
+  padding: 20px;
+  margin-bottom: 16px;
+}
+.console-card > .console-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 0 14px;
+  border-bottom: 1px solid var(--gray-100);
+  margin-bottom: 14px;
+}
+.console-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--gray-600);
+}
+
+/* A. Status toolbar — identity + presence + shift chips, actions right. */
+.agent-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: linear-gradient(135deg, #ffffff 0%, var(--green-50) 100%);
+}
+.statusbar-identity { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.statusbar-avatar {
+  width: 52px; height: 52px;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, var(--brand-grad-a), var(--brand-grad-b));
+  color: #fff;
+  font-weight: 700;
+  font-size: 19px;
+  letter-spacing: 0.03em;
+  flex: none;
+}
+.statusbar-id-text h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--gray-900);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.statusbar-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.presence-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 650;
+  background: var(--gray-100);
+  color: var(--gray-700);
+  border: 1px solid var(--gray-200);
+}
+.presence-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--gray-400); flex: none; }
+.presence-pill.ok { background: var(--green-50); color: var(--green-800); border-color: var(--green-200); }
+.presence-pill.ok .presence-dot { background: #1f9d55; box-shadow: 0 0 0 3px rgba(31, 157, 85, 0.15); }
+.presence-pill.warn { background: #fdf6e3; color: #92600a; border-color: #e6cf9a; }
+.presence-pill.warn .presence-dot { background: #d97706; box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.15); }
+.shift-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 550;
+  background: var(--surface);
+  border: 1px solid var(--gray-200);
+  color: var(--gray-600);
+  font-variant-numeric: tabular-nums;
+}
+.statusbar-actions { margin-left: auto; }
+
+/* KPI strip */
+.kpi-section { padding-bottom: 14px; }
+.kpi-section .kpi-head { border-bottom: 0; margin-bottom: 2px; padding-bottom: 0; }
+.agent-console .stat-grid { grid-template-columns: repeat(3, 1fr); gap: 12px; }
+@media (min-width: 720px) { .agent-console .stat-grid { gap: 16px; } }
+.agent-console .stat-card {
+  padding: 16px 18px;
+  border-radius: 12px;
+  transition: box-shadow 0.15s ease, transform 0.15s ease;
+}
+.agent-console .stat-card:hover { box-shadow: 0 2px 8px rgba(23, 43, 58, 0.09); transform: translateY(-1px); }
+.agent-console .stat-value { font-size: 30px; margin-top: 6px; }
+.stat-card-warn { border-left: 3px solid var(--red-600); }
+
+/* Work area: two columns — queue (primary) left, secondary stack right. */
+.agent-workspace .workspace-grid { display: grid; grid-template-columns: 1fr; gap: 16px; margin-bottom: 16px; }
+@media (min-width: 900px) {
+  .agent-workspace .workspace-grid { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); align-items: start; }
+  .agent-workspace .zone-b-stack { display: flex; flex-direction: column; gap: 16px; }
+}
+.zone-b-stack { display: flex; flex-direction: column; gap: 16px; }
+.zone-b-stack .console-card { margin-bottom: 0; }
+
+/* Queue / callbacks rows */
+.offer-list, .callback-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.offer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--gray-200);
+  border-left: 4px solid var(--green-500);
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: var(--surface);
+  transition: box-shadow 0.15s ease;
+}
+.offer-row:hover { box-shadow: 0 2px 10px rgba(23, 43, 58, 0.08); }
+.offer-row .offer-info { min-width: 0; }
+.offer-row p { margin: 0 0 4px; }
+.offer-row p:last-child { margin-bottom: 0; }
+.offer-title { font-size: 14.5px; color: var(--gray-900); }
+.offer-meta { font-size: 12.5px; }
+.queue-count {
+  padding: 3px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  background: var(--gray-100);
+  color: var(--gray-600);
+  border: 1px solid var(--gray-200);
+}
+.queue-count.live { background: var(--green-50); color: var(--green-800); border-color: var(--green-300); }
+.callback-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border: 1px solid var(--gray-100);
+  border-radius: 10px;
+  background: var(--gray-50);
+}
+.callback-name { font-weight: 650; font-size: 14px; color: var(--gray-900); }
+.callback-meta { font-size: 12.5px; }
+.manage-link { font-size: 13px; font-weight: 600; }
+
+/* Active-session CTA */
+.zone-session { border: 1px solid var(--green-300); background: linear-gradient(135deg, #ffffff 0%, var(--green-50) 100%); }
+.zone-session .console-head { border-bottom: 0; margin-bottom: 8px; padding-bottom: 0; }
+.session-cta { display: inline-flex; width: 100%; justify-content: center; }
+
+/* Empty states */
+.empty-state {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 16px;
+  border: 1px dashed var(--gray-200);
+  border-radius: 12px;
+  background: var(--gray-50);
+}
+.empty-state p { margin: 0; font-size: 13.5px; }
+.empty-icon { width: 36px; height: 36px; border-radius: 10px; background: var(--green-50); color: var(--green-500); display: flex; align-items: center; justify-content: center; flex: none; }
+.empty-icon svg { width: 20px; height: 20px; }
+
+@media (max-width: 640px) {
+  .agent-statusbar { flex-direction: column; align-items: stretch; }
+  .statusbar-actions { margin-left: 0; }
+  .agent-console .stat-grid { grid-template-columns: 1fr 1fr; }
+  .agent-console .stat-card:last-child { grid-column: 1 / -1; }
+}
