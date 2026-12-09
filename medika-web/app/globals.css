@@ -3345,3 +3345,149 @@ ol.events li { padding: 0.15rem 0; font-size: 0.9rem; color: var(--muted, #6b728
   .payreq-modal { padding: 16px; border-radius: 16px; }
   .payreq-amount { font-size: 30px; }
 }
+
+/* ─── Direct-call screen ("Pale ak yon ajan") — dialer-style calling UI ──────
+   The patient's consultation entry must READ as a phone call, not a form:
+   dark stage, pulsing avatar while the agent is being reached, big circular
+   call controls, timer once live. */
+.call-panel { border: 0; padding: 0; background: transparent; box-shadow: none; }
+.call-panel .panel-head {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+.call-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
+  text-align: center;
+  padding: clamp(1.6rem, 4vw, 3rem) clamp(0.9rem, 3vw, 2rem);
+  border-radius: 20px;
+  background: linear-gradient(165deg, #0e1f14 0%, #143420 55%, #1c3f28 100%);
+  color: #f4faf5;
+}
+.call-avatar {
+  position: relative;
+  width: clamp(92px, 24vw, 132px);
+  height: clamp(92px, 24vw, 132px);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: clamp(1.9rem, 6vw, 2.7rem);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #eaf5ec;
+  background: radial-gradient(circle at 32% 26%, #2f5e3e, #1a3a26 72%);
+  border: 2px solid rgba(139, 195, 74, 0.45);
+  user-select: none;
+}
+.call-avatar.pulsing::before,
+.call-avatar.pulsing::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(139, 195, 74, 0.55);
+  animation: call-pulse 1.8s ease-out infinite;
+}
+.call-avatar.pulsing::after { animation-delay: 0.9s; }
+@keyframes call-pulse {
+  0% { transform: scale(1); opacity: 0.85; }
+  70% { transform: scale(1.55); opacity: 0; }
+  100% { transform: scale(1.55); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .call-avatar.pulsing::before, .call-avatar.pulsing::after { animation: none; opacity: 0.35; }
+}
+.call-avatar.live {
+  border-color: #8bc34a;
+  box-shadow: 0 0 0 4px rgba(139, 195, 74, 0.16), 0 0 26px rgba(139, 195, 74, 0.35);
+}
+.call-stage.ended .call-avatar {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: radial-gradient(circle at 32% 26%, #2b3a30, #16231a 72%);
+}
+.call-status { margin: 0; font-size: clamp(1.05rem, 3vw, 1.35rem); font-weight: 700; color: #f4faf5; }
+.call-status.ok { color: #bce691; }
+.call-sub { margin: 0; color: rgba(244, 250, 245, 0.72); font-size: 0.92rem; }
+.call-sub strong { color: #f4faf5; }
+.call-dock { display: flex; flex-direction: column; align-items: center; gap: 0.85rem; margin-top: 0.3rem; }
+.call-dock-btns {
+  display: flex;
+  gap: clamp(1.1rem, 4vw, 2.2rem);
+  align-items: flex-start;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.call-btn-wrap { display: flex; flex-direction: column; align-items: center; gap: 0.45rem; }
+.call-btn {
+  width: clamp(58px, 14vw, 66px);
+  height: clamp(58px, 14vw, 66px);
+  border-radius: 50%;
+  border: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.12);
+  color: #f4faf5;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+.call-btn:hover { background: rgba(255, 255, 255, 0.2); }
+.call-btn:active { transform: scale(0.95); }
+.call-btn.off { background: #f4faf5; color: #14301f; }
+.call-btn.end {
+  background: #dc2626;
+  color: #fff;
+  width: clamp(64px, 16vw, 74px);
+  height: clamp(64px, 16vw, 74px);
+}
+.call-btn.end:hover { background: #b91c1c; }
+.call-btn.listen { background: #f59e0b; color: #1f1300; }
+.call-btn:disabled { opacity: 0.55; cursor: default; }
+.call-btn svg { width: 44%; height: 44%; }
+.call-btn-label { font-size: 0.8rem; font-weight: 600; color: rgba(244, 250, 245, 0.82); }
+.call-stage .call-timer {
+  background: rgba(139, 195, 74, 0.14);
+  border-color: rgba(139, 195, 74, 0.5);
+  color: #bce691;
+}
+.call-alert {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  align-items: center;
+  max-width: 480px;
+}
+.call-alert p { margin: 0; color: #fbe4b5; font-size: 0.92rem; line-height: 1.45; }
+.sr-only-remote-audio { display: none; }
+.callback-fallback {
+  margin-top: 1rem;
+  border: 1px dashed var(--border, #dbe4dc);
+  border-radius: 12px;
+  padding: 0.7rem 0.9rem;
+  background: var(--surface, #fff);
+}
+.callback-fallback summary { cursor: pointer; font-size: 0.9rem; color: var(--muted, #5f6f62); }
+
+/* ZegoUIKitPrebuilt host — the actual Zego call screen mounts here when the
+   consultation connects; collapsed until the Zego session is live so the
+   dialer stage stays clean while connecting. */
+.zego-call-host {
+  width: 100%;
+  height: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #101816;
+  transition: height 0.3s ease;
+}
+.zego-call-host.live { height: clamp(380px, 62vh, 640px); }
+@media (max-width: 480px) {
+  .zego-call-host.live { height: clamp(320px, 55vh, 520px); }
+}

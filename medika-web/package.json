@@ -14,6 +14,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@zegocloud/zego-uikit-prebuilt": "^2.18.5",
     "html2canvas": "^1.4.1",
     "lucide-react": "^0.400.0",
     "next": "^14.2.35",

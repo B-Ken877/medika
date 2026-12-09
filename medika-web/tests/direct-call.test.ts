@@ -87,4 +87,25 @@ describe("assist screen is a direct in-app call (no callback-first)", () => {
     expect(lifecycle).toContain("existing.status === 'wrap_up'");
     expect(lifecycle).toContain("outcome: 'patient_disconnected'");
   });
+
+  it("the call screen is ZEGO's ACTUAL UIKit Prebuilt UI (not a replica)", () => {
+    const prebuilt = read("../lib/call/assist-prebuilt.ts");
+    expect(prebuilt).toContain('@zegocloud/zego-uikit-prebuilt');
+    expect(prebuilt).toContain("joinRoom");
+    expect(prebuilt).toContain("showPreJoinView: false");
+    // Leaving via Zego's own hang-up ends the SERVER session — never a silent leave.
+    expect(prebuilt).toContain("onLeaveRoom");
+    const page = assist;
+    expect(page).toContain("zego-call-host");
+    expect(page).toContain("prebuiltHostRef");
+    expect(page).toContain("AssistPrebuiltSession");
+    // Fallback stays: without a kitToken the express bridge still works.
+    expect(page).toContain("AssistAudioSession");
+    const endpoints = read("../lib/api/endpoints.ts");
+    expect(endpoints).toContain("kitToken?: string");
+    const zego = read("../../src/zego.js");
+    expect(zego).toContain("zegoKitGrant");
+    const route = read("../../src/routes/assist.js");
+    expect(route).toContain("zegoKitGrant(grant)");
+  });
 });
