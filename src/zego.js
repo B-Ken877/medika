@@ -139,4 +139,21 @@ function zegoCallGrant({ appId, serverSecret, userId, roomName, streamId, ttlSec
   return generateToken04(appId, userId, serverSecret, ttlSeconds, payload);
 }
 
-module.exports = { ErrorCode, generateToken04, zegoCallGrant };
+/**
+ * ZegoUIKitPrebuilt grant — same token04 primitive, payload shaped the way
+ * UIKit's own generateKitTokenForTest does (room_id + privileges + the kit
+ * publish stream id). The kit publishes its mic as `_<userId>_main`; the
+ * express-engine peer (agent workspace) publishes `<room>_<userId>` — both
+ * IDs are granted so the SAME room hosts a UIKit patient and an express
+ * agent. The ServerSecret never leaves this function.
+ */
+function zegoKitGrant({ appId, serverSecret, userId, roomName, streamId, ttlSeconds }) {
+  const payload = JSON.stringify({
+    room_id: roomName,
+    privilege: { 1: 1, 2: 1 },
+    stream_id_list: [`_${userId}_main`, streamId],
+  });
+  return generateToken04(appId, userId, serverSecret, ttlSeconds, payload);
+}
+
+module.exports = { ErrorCode, generateToken04, zegoCallGrant, zegoKitGrant };

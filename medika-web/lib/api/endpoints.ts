@@ -851,7 +851,12 @@ export function linkAssistConsultation(token: string, sessionId: string, consult
 }
 
 export function getAssistCallToken(token: string, sessionId: string) {
-  return apiFetch<CallTokenResponse & { audioOnly?: boolean }>(`/api/assist/sessions/${encodeURIComponent(sessionId)}/call-token`, { token });
+  // kitToken: ZegoUIKitPrebuilt token — when present the assist page renders
+  // ZEGO's actual call UI; absent (deploy skew) it falls back to the express
+  // bridge (`token`).
+  return apiFetch<CallTokenResponse & { audioOnly?: boolean; kitToken?: string }>(
+    `/api/assist/sessions/${encodeURIComponent(sessionId)}/call-token`, { token },
+  );
 }
 
 export function endAssistCall(token: string, sessionId: string, failureReason = "") {
