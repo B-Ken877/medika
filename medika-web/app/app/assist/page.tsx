@@ -145,12 +145,14 @@ function AssistScreen() {
   }, [audio]);
 
   // Teardown: wrap-up / cancellation / leaving the screen releases the mic
-  // and the ZEGO engine — audio resources are never leaked mid-navigation.
+  // and the ZEGO engine — audio resources are never leaked mid-navigation,
+  // and failure banners never bleed into the NEXT call.
   useEffect(() => {
     if (["wrap_up", "none"].includes(status?.status ?? "none")) {
       audioRef.current?.disconnect();
       audioRef.current = null;
       setAudio(null);
+      setMicDenied(false); setMicUnavailable(null); setAudioFailed(false); setAudioBlocked(false);
     }
   }, [status?.status]);
   useEffect(() => () => {
@@ -238,6 +240,22 @@ function AssistScreen() {
     } finally { setBusy(false); }
   };
 
+  /** Wrap-up recovery: start a FRESH call from the ended-call screen. The
+   *  backend completes the wrap_up session (never resurrects it) and creates
+   *  a new one — the same thing arriving on this page does on mount. */
+  const startNewRequest = async () => {
+    if (!token || busy) return;
+    setBusy(true); setError(null);
+    setMicDenied(false); setMicUnavailable(null); setAudioFailed(false); setAudioBlocked(false);
+    autoAudioFor.current = null;
+    try {
+      setStatus(await requestAssistance(token, doctorParam ? { preferredDoctorId: doctorParam } : undefined));
+      setCallback(await getCurrentCallback(token));
+    } catch (err) {
+      if (err instanceof ApiError && err.status !== 401) setError(err.message);
+    } finally { setBusy(false); }
+  };
+
   // SECONDARY fallback only: the queue is live and never requires this.
   const askCallback = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -318,8 +336,10 @@ function AssistScreen() {
             <button className="btn btn-danger" onClick={hangUp} disabled={busy}>Finis apèl la</button>
           )}
 
-          {/* Mic permission denied — the smallest legal recovery path */}
-          {micDenied && (
+          {/* Mic permission denied — the smallest legal recovery path.
+              Gated to the connected state: failure banners never bleed into
+              the queue states of the NEXT call. */}
+          {st === "connected" && micDenied && (
             <div className="stack" role="alert">
               <p className="warn-text">
                 Mikro pa otorize — apèl la bezwen mikro ou pou w ka pale ak ajan an.
@@ -329,7 +349,7 @@ function AssistScreen() {
               <button className="btn btn-primary" onClick={retryAudio} disabled={busy}>Eseye ankò</button>
             </div>
           )}
-          {micUnavailable && (
+          {st === "connected" && micUnavailable && (
             <div className="stack" role="alert">
               <p className="warn-text">{micUnavailable}</p>
               <button className="btn btn-primary" onClick={retryAudio} disabled={busy}>Eseye ankò</button>
@@ -339,6 +359,14 @@ function AssistScreen() {
           {/* Waiting / connecting: cancel stays available, no phone number */}
           {(st === "waiting" || st === "connecting") && (
             <button className="btn" onClick={cancel} disabled={busy}>Anile demann lan</button>
+          )}
+
+          {/* Wrap-up: the call is over — a fresh consultation starts a NEW
+              session (the backend never resurrects the ended one). */}
+          {st === "wrap_up" && (
+            <button className="btn btn-primary" onClick={startNewRequest} disabled={busy}>
+              Kòmanse yon nouvo konsiltasyon
+            </button>
           )}
         </div>
       </section>

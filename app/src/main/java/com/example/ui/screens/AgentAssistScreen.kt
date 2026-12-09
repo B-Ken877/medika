@@ -270,6 +270,18 @@ fun AgentAssistScreen(
                     }
                     "wrap_up" -> {
                         StatusPill(text = "Apèl la fin — n ap ranje dosye a — mèsi!", bg = Green50, fg = AssistGreenDark)
+                        // Wrap-up recovery: a fresh consultation starts a NEW
+                        // session — the backend completes the ended one and
+                        // never resurrects it (same as re-entering the screen).
+                        AnimatedButton(
+                            text = if (busy) "N ap prepare apèl la…" else "Kòmanse yon nouvo konsiltasyon",
+                            onClick = {
+                                viewModel.requestAgentAssistance()
+                                viewModel.refreshAgentAssistStatus()
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                     else -> {
                         // none — the request is being created on entry; show

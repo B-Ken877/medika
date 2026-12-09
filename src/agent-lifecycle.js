@@ -122,7 +122,27 @@ async function routeSession(sessionId, { hub = null, actorId = null } = {}) {
  *  doctor directory — recorded on the session for the agent to revalidate;
  *  it is never a booking and never a doctor commitment. */
 async function requestAssistance({ patientId, language = 'ht', preferredDoctorId = null, hub = null }) {
-  const existing = await ops.liveSessionForPatient(patientId);
+  let existing = await ops.liveSessionForPatient(patientId);
+  if (existing && existing.status === 'wrap_up') {
+    // Direct-call fix: a WRAP_UP session is FINISHED from the patient's
+    // perspective — the agent's paperwork may still be pending, but a new
+    // request must start a FRESH call, never resurrect the ended one (which
+    // made "Start a consultation" land on an already-ended call).
+    // completeSession services the queue entry, frees the agent, and records
+    // the honest audit trail; the ended session stays in history.
+    try {
+      await completeSession({
+        sessionId: existing.id,
+        agentId: existing.agent_id || patientId,
+        outcome: 'patient_disconnected',
+        hub,
+      });
+    } catch (err) {
+      if (err.code !== 'invalid_state') throw err;
+      // A concurrent request already completed it — fall through and create.
+    }
+    existing = await ops.liveSessionForPatient(patientId);
+  }
   if (existing) {
     // A repeat tap may carry a (new) doctor preference — update it honestly;
     // the request itself stays the same persistent session.
