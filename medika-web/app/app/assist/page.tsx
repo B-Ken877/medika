@@ -210,7 +210,7 @@ function AssistScreen() {
     } finally { leavingRef.current = false; }
   };
 
-  const startAudio = async () => {
+  const startAudio = async (isRetry = false) => {
     if (!token || !status?.sessionId || busy || audioRef.current || prebuiltRef.current) return;
     setBusy(true); setError(null); setAudioFailed(false);
     try {
@@ -241,8 +241,20 @@ function AssistScreen() {
       prebuiltRef.current = null;
       audioRef.current?.disconnect();
       audioRef.current = null;
+      // ONE silent auto-retry with a FRESH token (new engine instance, new
+      // grant) — the most common real-world failure is the same-user rejoin
+      // race right after a page refresh; the second attempt succeeds once
+      // the old socket is fully gone. Mic refusals are NOT retried: the
+      // member must act on the permission prompt first.
+      const micBlocked = micDenied || Boolean(micUnavailable);
+      if (!isRetry && !micBlocked) {
+        setTimeout(() => { void startAudio(true); }, 2500);
+        return;
+      }
       setAudioFailed(true);
-      setError(err instanceof ApiError ? err.message : "Koneksyon odyo pa reyisi. Eseye ankò.");
+      setError(err instanceof ApiError
+        ? `${err.message}`
+        : "Antre nan chanm apèl la echwe — klike « Rekonekte odyo a ». Si sa kontinye, rafrechi paj la.");
     } finally { setBusy(false); }
   };
 

@@ -35,6 +35,18 @@ export function PaymentRequestWatcher() {
   const isPatient = user?.role === "patient";
   const latestId = useRef<string | null>(null);
 
+  // Dismissals survive a refresh (sessionStorage, keyed per request:state) —
+  // the member closes the card ONCE; a refresh must never re-pop it. A state
+  // change (recorded → verified → paid) is a DIFFERENT key, so it re-opens.
+  useEffect(() => {
+    try { setDismissedId(window.sessionStorage.getItem("medika.payreq.dismissed")); } catch { /* storage unavailable */ }
+  }, []);
+
+  const dismiss = useCallback((key: string) => {
+    setDismissedId(key);
+    try { window.sessionStorage.setItem("medika.payreq.dismissed", key); } catch { /* storage unavailable */ }
+  }, []);
+
   const refresh = useCallback(async () => {
     if (!token || !isPatient) return;
     try {
@@ -71,6 +83,7 @@ export function PaymentRequestWatcher() {
       latestId.current = request.id;
       setDismissedId(null);
       setError(null);
+      try { window.sessionStorage.removeItem("medika.payreq.dismissed"); } catch { /* storage unavailable */ }
     }
   }, [request?.id]);
 
@@ -103,7 +116,7 @@ export function PaymentRequestWatcher() {
       return (
         <MemberManualPaymentBanner
           request={request}
-          onDismiss={() => setDismissedId(manualState)}
+          onDismiss={() => dismiss(manualState)}
         />
       );
     }

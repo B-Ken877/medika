@@ -96,17 +96,26 @@ async function pendingForPatient(patientId) {
 /**
  * Latest request relevant to the member: the pending popup, a recently PAID
  * one (bounded window) so a refresh mid-success still shows the confirmation,
- * or the manual-external states (issue #151 §11): the member is told the
- * payment is being verified and the consultation is NOT confirmed yet.
+ * or the manual-external states (issue #151 §11) — scoped to a LIVE session.
+ * A manual-external request whose session has ended (completed, cancelled,
+ * expired, failed) is history, not a popup: without this scoping a stale row
+ * (e.g. a pre-auto-confirm pending_verification left over from an earlier
+ * demo) would re-open the member's MonCash card on EVERY refresh, forever,
+ * and would also block new payment requests. The member_device 'pending'
+ * state keeps its TTL-based self-cleaning and stays unscoped.
  */
+const LIVE_SESSION_STATUSES = `('waiting','offered','active','wrap_up')`;
+
 async function latestRelevantForPatient(patientId, paidWindowSeconds = 900) {
   const { rows } = await query(
-    `SELECT * FROM agent_payment_requests
-      WHERE patient_id = $1
-        AND (status = 'pending'
-             OR (status = 'paid' AND paid_at > now() - ($2 || ' seconds')::interval)
-             OR status IN ('pending_external','pending_verification','verified','needs_review'))
-      ORDER BY created_at DESC LIMIT 1`,
+    `SELECT r.* FROM agent_payment_requests r
+       LEFT JOIN agent_sessions s ON s.id = r.session_id
+      WHERE r.patient_id = $1
+        AND ( r.status = 'pending'
+           OR (r.status = 'paid' AND r.paid_at > now() - ($2 || ' seconds')::interval)
+           OR (r.status IN ('pending_external','pending_verification','verified','needs_review')
+               AND s.status IN ${LIVE_SESSION_STATUSES}) )
+      ORDER BY r.created_at DESC LIMIT 1`,
     [patientId, String(paidWindowSeconds)],
   );
   return rows[0] || null;
@@ -173,13 +182,21 @@ async function expireDue(now = new Date()) {
 
 // ─── Manual external MonCash (migration 018, issue #151 Phase 1) ────────────
 
-/** The member's active request across BOTH methods (money-in-flight states). */
+/**
+ * The member's active request across BOTH methods (money-in-flight states) —
+ * manual-external states scoped to a LIVE session (see
+ * latestRelevantForPatient): a stale request on an ended session must never
+ * block a NEW payment request in the member's next session.
+ */
 async function activeForPatient(patientId) {
   const { rows } = await query(
-    `SELECT * FROM agent_payment_requests
-      WHERE patient_id = $1
-        AND status IN ('pending','pending_external','pending_verification','verified','needs_review')
-      ORDER BY created_at DESC LIMIT 1`,
+    `SELECT r.* FROM agent_payment_requests r
+       LEFT JOIN agent_sessions s ON s.id = r.session_id
+      WHERE r.patient_id = $1
+        AND ( r.status = 'pending'
+           OR (r.status IN ('pending_external','pending_verification','verified','needs_review')
+               AND s.status IN ${LIVE_SESSION_STATUSES}) )
+      ORDER BY r.created_at DESC LIMIT 1`,
     [patientId],
   );
   return rows[0] || null;
@@ -308,10 +325,30 @@ async function cancelManual(id) {
   return rows[0] || null;
 }
 
+/**
+ * Session completion sweep (migration 021): an UNFINALIZED manual payment on
+ * an ended session is dead — cancel it so it can never block the member's
+ * next request (the money-in-flight DB guard is scoped to the popup state
+ * since 021; this is the lifecycle-level counterpart). Verified rows are
+ * deliberately untouched: that money is already trusted.
+ */
+async function cancelInFlightForSession(sessionId) {
+  const { rows } = await query(
+    `UPDATE agent_payment_requests
+        SET status = 'cancelled', review_reason = 'session_ended', updated_at = now()
+      WHERE session_id = $1 AND payment_method = 'manual_external'
+        AND status IN ('pending_external','pending_verification')
+      RETURNING id`,
+    [sessionId],
+  );
+  return rows.map((r) => r.id);
+}
+
 module.exports = {
   toApi, create, byId, pendingForPatient, latestRelevantForPatient,
   latestForSession, pendingForSession, markStatus, markPaid, expireDue,
   activeForPatient, recordTransactionRef, recordTransactionRefVerified,
   markNeedsReview, markVerifiedManual,
   markPaidManual, listForReview, listNeedsReview, cancelManual,
+  cancelInFlightForSession,
 };
