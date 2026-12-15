@@ -204,13 +204,14 @@ describe('admin payout overview (GET /api/admin/payouts)', () => {
 
     const currentCycleEntry = res.body.cycles.find((c) => c.endDate === res.body.currentCycle.endDate);
     expect(currentCycleEntry).toBeTruthy();
-    // Due EXACTLY when the cycle's end day is today or in the past. On the
-    // 15th/30th themselves the overview may already offer settlement —
-    // payouts run on the 15th and the 30th, and earnings that materialize
-    // later on the end day are stragglers swept by a later settlement
-    // (payout-cycles.js documents this deliberate rule).
-    const latestDueEndNow = cycles.latestDueCycleEndIso(new Date());
-    expect(currentCycleEntry.due).toBe(res.body.currentCycle.endDate <= latestDueEndNow);
+    // The due flag follows the settlement rule: a cycle becomes due on its END
+    // DAY ("payouts run on the 15th and the 30th" — settling an end-day cycle
+    // is by design). Assert the rule itself so the test passes on ANY day:
+    // due ⇔ cycle end date has arrived (app timezone, America/Port-au-Prince).
+    const todayInAppTz = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Port-au-Prince', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date());
+    expect(currentCycleEntry.due).toBe(res.body.currentCycle.endDate <= todayInAppTz);
     const doc = currentCycleEntry.doctors.find((d) => d.doctorId === users.doctor.id);
     expect(doc.amount).toBeGreaterThanOrEqual(1000);
     expect(doc.earningCount).toBeGreaterThanOrEqual(2);

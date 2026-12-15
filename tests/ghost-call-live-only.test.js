@@ -120,11 +120,11 @@ describe('only live calls can be opened', () => {
     expect([403, 409]).not.toContain(start.status);
 
     // Brief #5 guards during a LIVE session: shift end and break actions are
-    // honest 409s (sessionId echoed) — never a generic 500.
+    // honest typed 409s (ApiError conflict) — never a generic 500.
     const endShift = await r.post('/api/agent/shift/end')
       .set('Authorization', `Bearer ${token.agent}`).send({});
     expect(endShift.status).toBe(409);
-    expect(endShift.body.sessionId).toBe(sessionId);
+    expect(endShift.body.error).toContain('sesyon aktif');
     const breakStart = await r.post('/api/agent/shift/break/start')
       .set('Authorization', `Bearer ${token.agent}`).send({});
     expect(breakStart.status).toBe(409);

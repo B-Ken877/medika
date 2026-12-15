@@ -19,6 +19,7 @@ const { v4: uuidv4 } = require('uuid');
 const { config } = require('./config');
 const ops = require('./repos/agent-ops');
 const notifications = require('./notifications/emit');
+const { conflict } = require('./errors');
 
 const ID = (prefix) => `${prefix}_${uuidv4().substring(0, 12)}`;
 
@@ -226,35 +227,52 @@ async function declineOffer({ assignmentId, agentId, hub = null }) {
  *  after the request parked" case — so correctness never depends on the
  *  patient re-clicking. */
 async function processExpiredOffers({ hub = null } = {}) {
-  const expired = await ops.expiredOffers();
-  let rerouted = 0;
-  for (const offer of expired) {
-    await ops.expireAssignment(offer.id);
-    await ops.recordEvent({ sessionId: offer.session_id, eventType: 'assignment_expired', actorId: null, metadata: { agent_id: offer.agent_id } });
-    if (offer.session_status === 'offered') {
-      await ops.updateSession(offer.session_id, { status: 'waiting' });
-      const result = await routeSession(offer.session_id, { hub });
-      if (result.routed) rerouted += 1;
-    }
-  }
-  rerouted += await sweepWaiting({ hub });
+  const expired = await expireStaleOffers();
+  const rerouted = await sweepWaiting({ hub });
   return { expired: expired.length, rerouted };
 }
 
+/** Flip offers whose window passed from 'offered' to 'expired' (guarded UPDATE
+ *  — safe under concurrent sweeps). Without this, a stale 'offered' row keeps
+ *  the partial unique index busy: every re-route fails with
+ *  assignment_contention and the patient's session parks FOREVER. The cron
+ *  path used to be the only place this ran — an unconfigured cron parked
+ *  sessions even with agents online. */
+async function expireStaleOffers() {
+  const expired = await ops.expiredOffers();
+  for (const offer of expired) {
+    const flipped = await ops.expireAssignment(offer.id);
+    if (!flipped) continue; // a concurrent sweep already expired it
+    await ops.recordEvent({ sessionId: offer.session_id, eventType: 'assignment_expired', actorId: null, metadata: { agent_id: offer.agent_id } });
+  }
+  return expired;
+}
+
 /**
- * Lazy sweep for WAITING sessions with no open offer. Called on agent
- * dashboard/queue reads (15s polling) so routing self-heals WITHOUT any
- * scheduled job being configured — the cron endpoint remains the
- * belt-and-braces path (correctness never depends on it, never depends on
- * the patient re-clicking either).
+ * Lazy sweep — the cron-independent self-healing path, called on every agent
+ * dashboard/queue read (15s polling). Three jobs:
+ *  1. expire stale offers (the same work processExpiredOffers does on cron) so
+ *     no expired offer holds the partial unique index;
+ *  2. un-park sessions still marked 'offered' whose offer just expired — back
+ *     to WAITING so they re-enter the queue;
+ *  3. re-route WAITING sessions with no open offer — the "agent came online
+ *     after the request parked" case. Correctness never depends on cron or on
+ *     the patient re-clicking.
  */
 async function sweepWaiting({ hub = null } = {}) {
   let rerouted = 0;
-  const waiting = await ops.waitingSessions();
-  for (const s of waiting) {
-    if (s.status !== 'waiting') continue;
+  await expireStaleOffers();
+  const sessions = await ops.waitingSessions();
+  for (const s of sessions) {
+    // After the flip above, any remaining 'offered' assignment is genuinely
+    // live (expires_at > now) — leave those sessions alone.
     const open = await ops.openOfferFor(s.id);
     if (open) continue;
+    if (s.status === 'offered') {
+      await ops.updateSession(s.id, { status: 'waiting' });
+      s.status = 'waiting';
+    }
+    if (s.status !== 'waiting') continue;
     const result = await routeSession(s.id, { hub });
     if (result.routed) rerouted += 1;
   }
@@ -271,6 +289,11 @@ async function heartbeat({ agentId, connectionState = 'connected' }) {
 async function setAvailability({ agentId, next, hub = null }) {
   const presence = await ops.presenceOf(agentId);
   const from = presence ? presence.availability : 'offline';
+  if (from === next) {
+    // Idempotent re-assert (page refresh, reconnect sync, double-tap): a
+    // no-op success — refresh the heartbeat instead of a confusing 409.
+    return ops.upsertPresence(agentId, next, 'connected');
+  }
   if (!canTransition(from, next)) {
     const err = new Error(`invalid transition ${from} -> ${next}`);
     err.code = 'invalid_transition';
@@ -298,11 +321,9 @@ async function endShift({ agentId, hub = null }) {
   if (!shift) return { ok: false, reason: 'no_active_shift' };
   const live = await liveSessionForAgent(agentId);
   if (live && ['active', 'wrap_up'].includes(live.status)) {
-    // Brief #5: never terminate an active session at shift end.
-    const err = new Error('complete or hand over the active session first');
-    err.code = 'active_session_exists';
-    err.sessionId = live.id;
-    throw err;
+    // Brief #5: never terminate an active session at shift end. Typed 409 —
+    // a plain Error here surfaced as a fake "service unavailable" 500.
+    throw conflict("Gen yon sesyon aktif — fini oswa transfere l anvan ou fini vakt la.");
   }
   await ops.endBreak(shift.id);
   const ended = await ops.endShift(shift.id);
@@ -316,10 +337,7 @@ async function startBreak({ agentId, hub = null }) {
   if (!shift) return { ok: false, reason: 'no_active_shift' };
   const live = await liveSessionForAgent(agentId);
   if (live && ['active', 'wrap_up'].includes(live.status)) {
-    const err = new Error('finish the active session before taking a break');
-    err.code = 'active_session_exists';
-    err.sessionId = live.id;
-    throw err;
+    throw conflict("Gen yon sesyon aktif — fini l anvan ou pran repo.");
   }
   await ops.startBreak({ id: ID('abreak'), shiftId: shift.id });
   const presence = await ops.upsertPresence(agentId, 'on_break', 'connected');

@@ -43,18 +43,7 @@ function consultationDisplayState(consultation) {
 }
 
 function guard(fn) {
-  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch((err) => {
-    // The shift/break guards throw a CODED error when a live session blocks
-    // the action (brief #5) — surface it as the honest 409 it is, never a
-    // generic 500 (investor-demo fix: "end shift" during a call).
-    if (err && err.code === 'active_session_exists') {
-      return res.status(409).json({
-        error: 'Ranpli oswa transfere sesyon an aktif anvan ou kontinye',
-        sessionId: err.sessionId,
-      });
-    }
-    next(err);
-  });
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 }
 
 // ─── Agent identity, shift, presence ─────────────────────────────────────────
