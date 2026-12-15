@@ -93,11 +93,11 @@ async function fillIntake(sessionId, specialty = 'Medecine Generale', agentToken
   return intake.body.price;
 }
 
-describe('Phase 1 manual external MonCash (issue #151, migration 018)', () => {
+describe('manual external MonCash — AUTO-CONFIRM (migrations 018+020, issue #151)', () => {
   let sessionId, requestId, consultationId, price;
   const REF = 'MC-4471002903';
 
-  it('happy path: manual request → record ref → supervisor verify → finalize', async () => {
+  it('happy path: manual request → finalize refused pre-record → record AUTO-CONFIRMS → payments row PAID', async () => {
     sessionId = await openActiveSession(token.patient, token.agent);
     price = await fillIntake(sessionId, 'Medecine Generale');
 
@@ -135,6 +135,12 @@ describe('Phase 1 manual external MonCash (issue #151, migration 018)', () => {
       .set('Authorization', `Bearer ${token.patient}`)
       .send({ phoneNumber: '+509 3712 0000', pin: '1234' });
     expect(payAttempt.status).toBe(409);
+
+    // Finalize before the reference is recorded is refused.
+    const early = await r.post(`/api/agent/sessions/${sessionId}/payment-request/manual/finalize`)
+      .set('Authorization', `Bearer ${token.agent}`);
+    expect(early.status).toBe(409);
+    expect(early.body.status).toBe('pending_external');
   });
 
   it('safety: credential fields refused, malformed references refused', async () => {
@@ -156,96 +162,99 @@ describe('Phase 1 manual external MonCash (issue #151, migration 018)', () => {
     expect(detail.body.paymentRequest.transactionRef).toBeNull();
   });
 
-  it('record: pending_external → pending_verification (audit trail written)', async () => {
+  it('record AUTO-CONFIRMS: pending_external → verified (agent_auto), payments row PAID, no supervisor wait', async () => {
     const record = await r.post(`/api/agent/sessions/${sessionId}/payment-request/manual/record`)
       .set('Authorization', `Bearer ${token.agent}`)
       .send({ transactionRef: REF, paidPhone: '+509 3712 3456' });
     expect(record.status).toBe(201);
-    expect(record.body.status).toBe('pending_verification');
+    expect(record.body.status).toBe('verified');
+    expect(record.body.verificationMethod).toBe('agent_auto');
 
     const detail = await r.get(`/api/agent/sessions/${sessionId}`).set('Authorization', `Bearer ${token.agent}`);
-    expect(detail.body.paymentRequest.status).toBe('pending_verification');
+    expect(detail.body.paymentRequest.status).toBe('verified');
+    expect(detail.body.paymentRequest.verificationMethod).toBe('agent_auto');
     expect(detail.body.paymentRequest.transactionRef).toBe(REF);
     const types = detail.body.events.map((e) => e.type);
     expect(types).toContain('manual_payment_request_created');
     expect(types).toContain('manual_transaction_recorded');
+    expect(types).toContain('manual_payment_verified');
 
-    // The member is told verification is outstanding — never "confirmed".
+    // The member sees the confirmed state immediately.
     const current = await r.get('/api/assist/payment-requests/current')
       .set('Authorization', `Bearer ${token.patient}`);
-    expect(current.body.status).toBe('pending_verification');
-  });
+    expect(current.body.status).toBe('verified');
 
-  it('four-eyes: the recording supervisor cannot verify their own reference', async () => {
-    // A supervisor CAN record a reference (supervisors pass the session gate)
-    // — but whoever recorded it can never be the verifier (DB CHECK + route).
-    // Agent 1 is busy with the main journey, so agent 2 takes this call.
-    await agentAvailable(token.agent2);
-    const s = await openActiveSession(token.patient3, token.agent2);
-    await fillIntake(s, 'Medecine Generale', token.agent2);
-    const created = await r.post(`/api/agent/sessions/${s}/payment-request`)
-      .set('Authorization', `Bearer ${token.agent2}`).send({ method: 'manual_external' });
-    expect(created.status).toBe(201);
-    const record = await r.post(`/api/agent/sessions/${s}/payment-request/manual/record`)
-      .set('Authorization', `Bearer ${token.supervisor}`)
-      .send({ transactionRef: 'MC-7777777777' });
-    expect(record.status).toBe(201);
-    const self = await r.post(`/api/agent/sessions/${s}/payment-request/manual/verify`)
-      .set('Authorization', `Bearer ${token.supervisor}`)
-      .send({ verificationMethod: 'moncash_statement' });
-    expect(self.status).toBe(409);
-
-    // Cleanup while the request is still pending_verification.
-    await r.post(`/api/agent/sessions/${s}/payment-request/cancel`)
-      .set('Authorization', `Bearer ${token.supervisor}`);
-    await r.post(`/api/agent/sessions/${s}/complete`)
-      .set('Authorization', `Bearer ${token.agent2}`).send({ outcome: 'payment_pending' });
-  });
-
-  it('role gate: only supervisors reach the verification endpoint at all', async () => {
-    const byAgent = await r.post(`/api/agent/sessions/${sessionId}/payment-request/manual/verify`)
-      .set('Authorization', `Bearer ${token.agent2}`)
-      .send({ verificationMethod: 'moncash_statement' });
-    expect(byAgent.status).toBe(403);
-    const byDoctor = await r.post(`/api/agent/sessions/${sessionId}/payment-request/manual/verify`)
-      .set('Authorization', `Bearer ${token.doctor}`)
-      .send({ verificationMethod: 'moncash_statement' });
-    expect(byDoctor.status).toBe(403);
-    const byPatient = await r.post(`/api/agent/sessions/${sessionId}/payment-request/manual/record`)
-      .set('Authorization', `Bearer ${token.patient}`)
-      .send({ transactionRef: 'MC-x' });
-    expect(byPatient.status).toBe(403);
-    const badMethod = await r.post(`/api/agent/sessions/${sessionId}/payment-request/manual/verify`)
-      .set('Authorization', `Bearer ${token.supervisor}`)
-      .send({ verificationMethod: 'trusting_the_agent' });
-    expect(badMethod.status).toBe(400);
-  });
-
-  it('finalize BEFORE verification is refused', async () => {
-    const early = await r.post(`/api/agent/sessions/${sessionId}/payment-request/manual/finalize`)
-      .set('Authorization', `Bearer ${token.agent}`);
-    expect(early.status).toBe(409);
-    expect(early.body.status).toBe('pending_verification');
-  });
-
-  it('supervisor verifies (four-eyes OK) → verified; payments row PAID, not simulated', async () => {
-    const verify = await r.post(`/api/agent/sessions/${sessionId}/payment-request/manual/verify`)
-      .set('Authorization', `Bearer ${token.supervisor}`)
-      .send({ verificationMethod: 'receiving_account_history', note: 'Receiving account history checked: MC-4471002903 credited.' });
-    expect(verify.status).toBe(201);
-    expect(verify.body.status).toBe('verified');
-
-    const detail = await r.get(`/api/agent/sessions/${sessionId}`).set('Authorization', `Bearer ${token.agent}`);
-    expect(detail.body.paymentRequest.status).toBe('verified');
-    expect(detail.body.paymentRequest.verificationMethod).toBe('receiving_account_history');
-    expect(detail.body.events.map((e) => e.type)).toContain('manual_payment_verified');
-
+    // The payments row went PAID with the reference (not simulated).
     const { query } = await import('../src/db.js');
     const pay = await query(`SELECT status, transaction_id, simulated, verified_amount FROM payments WHERE order_id = $1`, [detail.body.paymentRequest.orderId]);
     expect(pay.rows[0].status).toBe('PAID');
     expect(pay.rows[0].transaction_id).toBe(REF);
     expect(pay.rows[0].simulated).toBe(false);
     expect(pay.rows[0].verified_amount).toBe(price);
+  });
+
+  it('legacy verify path: four-eyes still enforced on pending_verification rows (repo-level)', async () => {
+    // Auto-confirm is the DEFAULT now, but the verify endpoint stays for
+    // legacy rows and review reconciliation. Build a legacy
+    // pending_verification row directly through the repo (the pre-020
+    // record behavior), then exercise four-eyes against it.
+    const { recordTransactionRef } = await import('../src/repos/agent-payment-requests.js');
+    await agentAvailable(token.agent2);
+    const s = await openActiveSession(token.patient3, token.agent2);
+    await fillIntake(s, 'Medecine Generale', token.agent2);
+    const created = await r.post(`/api/agent/sessions/${s}/payment-request`)
+      .set('Authorization', `Bearer ${token.agent2}`).send({ method: 'manual_external' });
+    expect(created.status).toBe(201);
+    const legacy = await recordTransactionRef(created.body.id, {
+      transactionRef: 'MC-7777777777', enteredBy: 'agent_sup1',
+    });
+    expect(legacy.status).toBe('pending_verification');
+
+    // Whoever recorded the reference can never be the verifier (route + DB).
+    const self = await r.post(`/api/agent/sessions/${s}/payment-request/manual/verify`)
+      .set('Authorization', `Bearer ${token.supervisor}`)
+      .send({ verificationMethod: 'moncash_statement' });
+    expect(self.status).toBe(409);
+
+    // Only supervisors reach the endpoint at all…
+    const byAgent = await r.post(`/api/agent/sessions/${s}/payment-request/manual/verify`)
+      .set('Authorization', `Bearer ${token.agent2}`)
+      .send({ verificationMethod: 'moncash_statement' });
+    expect(byAgent.status).toBe(403);
+    const byDoctor = await r.post(`/api/agent/sessions/${s}/payment-request/manual/verify`)
+      .set('Authorization', `Bearer ${token.doctor}`)
+      .send({ verificationMethod: 'moncash_statement' });
+    expect(byDoctor.status).toBe(403);
+    const byPatient = await r.post(`/api/agent/sessions/${s}/payment-request/manual/record`)
+      .set('Authorization', `Bearer ${token.patient3}`)
+      .send({ transactionRef: 'MC-x' });
+    expect(byPatient.status).toBe(403);
+
+    // …and the verification method is a closed enum.
+    const badMethod = await r.post(`/api/agent/sessions/${s}/payment-request/manual/verify`)
+      .set('Authorization', `Bearer ${token.admin}`)
+      .send({ verificationMethod: 'trusting_the_agent' });
+    expect(badMethod.status).toBe(400);
+
+    // A supervisor OTHER than the recorder verifies fine (four-eyes OK).
+    const ok = await r.post(`/api/agent/sessions/${s}/payment-request/manual/verify`)
+      .set('Authorization', `Bearer ${token.admin}`)
+      .send({ verificationMethod: 'receiving_account_history' });
+    expect(ok.status).toBe(201);
+    expect(ok.body.status).toBe('verified');
+
+    // Cleanup while the request is verified (supervisor-managed cancel).
+    await r.post(`/api/agent/sessions/${s}/payment-request/cancel`)
+      .set('Authorization', `Bearer ${token.admin}`);
+    await r.post(`/api/agent/sessions/${s}/complete`)
+      .set('Authorization', `Bearer ${token.agent2}`).send({ outcome: 'payment_pending' });
+  });
+
+  it('role gate: patients can never record or verify', async () => {
+    const byPatient = await r.post(`/api/agent/sessions/${sessionId}/payment-request/manual/record`)
+      .set('Authorization', `Bearer ${token.patient}`)
+      .send({ transactionRef: 'MC-x' });
+    expect(byPatient.status).toBe(403);
   });
 
   it('finalize creates the consultation FOR THE MEMBER (agent intake carried over)', async () => {
@@ -332,16 +341,14 @@ describe('Phase 1 manual external MonCash (issue #151, migration 018)', () => {
       .set('Authorization', `Bearer ${token.agent}`).send({ outcome: 'payment_pending' });
   });
 
-  it('pending_verification cancel is supervisor-only; agent withdraws pending_external freely', async () => {
+  it('pending_verification cancel is supervisor-only (legacy row); agent withdraws pending_external freely', async () => {
+    const { recordTransactionRef } = await import('../src/repos/agent-payment-requests.js');
     const s3 = await openActiveSession(token.patient2, token.agent);
     await fillIntake(s3);
     const created = await r.post(`/api/agent/sessions/${s3}/payment-request`)
       .set('Authorization', `Bearer ${token.agent}`).send({ method: 'manual_external' });
     expect(created.status).toBe(201);
-    const record = await r.post(`/api/agent/sessions/${s3}/payment-request/manual/record`)
-      .set('Authorization', `Bearer ${token.agent}`)
-      .send({ transactionRef: 'MC-9988776655' });
-    expect(record.status).toBe(201);
+    await recordTransactionRef(created.body.id, { transactionRef: 'MC-9988776655', enteredBy: 'agent_t1' });
     const agentCancel = await r.post(`/api/agent/sessions/${s3}/payment-request/cancel`)
       .set('Authorization', `Bearer ${token.agent}`);
     expect(agentCancel.status).toBe(403);
@@ -352,24 +359,20 @@ describe('Phase 1 manual external MonCash (issue #151, migration 018)', () => {
       .set('Authorization', `Bearer ${token.agent}`).send({ outcome: 'patient_cancelled' });
   });
 
-  it('amount mismatch: a price change after recording parks the request in needs_review', async () => {
+  it('amount mismatch: a price change before recording parks the request in needs_review (never confirms)', async () => {
     const s4 = await openActiveSession(token.patient2, token.agent);
     const priceBefore = await fillIntake(s4, 'Cardiologie');
     const created = await r.post(`/api/agent/sessions/${s4}/payment-request`)
       .set('Authorization', `Bearer ${token.agent}`).send({ method: 'manual_external' });
     expect(created.status).toBe(201);
-    const record = await r.post(`/api/agent/sessions/${s4}/payment-request/manual/record`)
-      .set('Authorization', `Bearer ${token.agent}`)
-      .send({ transactionRef: 'MC-5544332211' });
-    expect(record.status).toBe(201);
 
     const { query } = await import('../src/db.js');
     await query(`UPDATE specialties SET price = price + 500 WHERE name = 'Cardiologie'`);
-    const verify = await r.post(`/api/agent/sessions/${s4}/payment-request/manual/verify`)
-      .set('Authorization', `Bearer ${token.supervisor}`)
-      .send({ verificationMethod: 'moncash_statement' });
-    expect(verify.status).toBe(409);
-    expect(verify.body.needsReview).toBe(true);
+    const record = await r.post(`/api/agent/sessions/${s4}/payment-request/manual/record`)
+      .set('Authorization', `Bearer ${token.agent}`)
+      .send({ transactionRef: 'MC-5544332211' });
+    expect(record.status).toBe(409);
+    expect(record.body.needsReview).toBe(true);
     await query(`UPDATE specialties SET price = $1 WHERE name = 'Cardiologie'`, [priceBefore]);
 
     const detail = await r.get(`/api/agent/sessions/${s4}`).set('Authorization', `Bearer ${token.agent}`);
@@ -381,7 +384,7 @@ describe('Phase 1 manual external MonCash (issue #151, migration 018)', () => {
       .set('Authorization', `Bearer ${token.agent}`).send({ outcome: 'payment_pending' });
   });
 
-  it('payments-level duplicate: a reference that already bought a self-service payment cannot verify', async () => {
+  it('payments-level duplicate: a reference that already bought a self-service payment cannot auto-confirm', async () => {
     // A REAL (non-simulated) payment row already carries this transaction id.
     const { query } = await import('../src/db.js');
     await query(
@@ -396,12 +399,8 @@ describe('Phase 1 manual external MonCash (issue #151, migration 018)', () => {
     const record = await r.post(`/api/agent/sessions/${s5}/payment-request/manual/record`)
       .set('Authorization', `Bearer ${token.agent}`)
       .send({ transactionRef: 'MC-1122334455' });
-    expect(record.status).toBe(201); // request-level index only knows requests
-    const verify = await r.post(`/api/agent/sessions/${s5}/payment-request/manual/verify`)
-      .set('Authorization', `Bearer ${token.supervisor}`)
-      .send({ verificationMethod: 'receiving_account_history' });
-    expect(verify.status).toBe(409);
-    expect(verify.body.needsReview).toBe(true);
+    expect(record.status).toBe(409);
+    expect(record.body.needsReview).toBe(true);
     const detail = await r.get(`/api/agent/sessions/${s5}`).set('Authorization', `Bearer ${token.agent}`);
     expect(detail.body.paymentRequest.status).toBe('needs_review');
     await r.post(`/api/agent/sessions/${s5}/payment-request/cancel`)

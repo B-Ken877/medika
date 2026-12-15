@@ -206,6 +206,30 @@ async function recordTransactionRef(id, { transactionRef, paidPhone = null, ente
   return rows[0] || null;
 }
 
+/**
+ * AUTO-CONFIRM path (migration 020): record the MonCash reference AND trust
+ * it in the same transaction — pending_external → verified, one UPDATE, one
+ * human. verified_by = the recording agent, verification_method 'agent_auto'
+ * (the four-eyes CHECK explicitly allows self-verification only for this
+ * method). Everything else about the payment rails is unchanged: duplicate
+ * references still collide (23505 → needs_review), the finalize step stays
+ * explicit and replayable.
+ */
+async function recordTransactionRefVerified(id, { transactionRef, paidPhone = null, enteredBy }) {
+  const { rows } = await query(
+    `UPDATE agent_payment_requests
+        SET status = 'verified', transaction_ref = $2,
+            paid_phone = COALESCE($3, paid_phone),
+            transaction_ref_entered_at = now(), transaction_ref_entered_by = $4,
+            verified_at = now(), verified_by = $4, verification_method = 'agent_auto',
+            review_reason = NULL, updated_at = now()
+      WHERE id = $1 AND status = 'pending_external'
+      RETURNING *`,
+    [id, transactionRef, paidPhone, enteredBy],
+  );
+  return rows[0] || null;
+}
+
 /** Park a request for supervisor reconciliation (duplicate ref, mismatch). */
 async function markNeedsReview(id, reason) {
   const { rows } = await query(
@@ -287,6 +311,7 @@ async function cancelManual(id) {
 module.exports = {
   toApi, create, byId, pendingForPatient, latestRelevantForPatient,
   latestForSession, pendingForSession, markStatus, markPaid, expireDue,
-  activeForPatient, recordTransactionRef, markNeedsReview, markVerifiedManual,
+  activeForPatient, recordTransactionRef, recordTransactionRefVerified,
+  markNeedsReview, markVerifiedManual,
   markPaidManual, listForReview, listNeedsReview, cancelManual,
 };
