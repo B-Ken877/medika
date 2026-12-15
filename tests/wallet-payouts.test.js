@@ -29,6 +29,22 @@ function nextOrderId() {
   return `MCW${orderSeq}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** The cycle immediately AFTER a given cycle-end ISO date (YYYY-MM-DD). */
+function nextCycleAfter(endIso) {
+  const [y, m, d] = endIso.split('-').map(Number);
+  if (d <= 15) {
+    // Ended on the 15th → the next cycle ends on this month's second end
+    // (the 30th — or the last day in February).
+    const ends = cycles.cycleEndDays(y, m);
+    return cycles.cycleWithEnd({ y, m, d: ends[1] });
+  }
+  // Ended on the second end → the next cycle ends on the 15th of the next
+  // month.
+  const nm = m === 12 ? 1 : m + 1;
+  const ny = m === 12 ? y + 1 : y;
+  return cycles.cycleWithEnd({ y: ny, m: nm, d: 15 });
+}
+
 /** Create a completed consultation with a PAID payment attached → earning. */
 async function completedPaidConsultation({ patientId, doctorId, amount = 750, specialty = 'Medecine Generale' }) {
   const cons = await h.createConsultationFixture({ patientId, doctorId, status: 'EN_COURS', specialty });
@@ -329,19 +345,14 @@ describe('settlement (POST /api/admin/payouts/settle)', () => {
       .send({ doctorId: users.doctor.id, cycleStart: olderCycle.startDate, cycleEnd: olderCycle.endDate });
     expect(none.status).toBe(409); // doctor1 has no AVAILABLE earnings left
 
-    // A cycle whose end has NOT yet arrived → 400. Use the NEXT cycle, not the
-    // current one: on payout days (the 15th / last day) the current cycle's
-    // end date HAS arrived and is settleable by design, so only the cycle
-    // after it is guaranteed strictly future on every calendar day.
-    const current = cycles.cycleForInstant(new Date());
-    // Midday UTC + 1 day: cycleForInstant evaluates in app time (UTC-5), so
-    // stepping off the end date needs BOTH the next calendar day AND a midday
-    // instant, else the timezone swings us back into the current cycle.
-    const next = cycles.cycleForInstant(new Date(new Date(`${current.endDate}T12:00:00Z`).getTime() + 86_400_000));
-    expect(next.endDate > current.endDate).toBe(true);
+    // The first cycle whose end day is STRICTLY after the latest due end is
+    // never settleable, on any calendar day. (On the 15th/30th the CURRENT
+    // cycle is already settleable by design, so "now's cycle" is not a
+    // reliable future probe.)
+    const notYet = nextCycleAfter(cycles.latestDueCycleEndIso(new Date()));
     const tooEarly = await r.post('/api/admin/payouts/settle')
       .set('Authorization', `Bearer ${token.admin}`)
-      .send({ doctorId: users.doctor2.id, cycleStart: next.startDate, cycleEnd: next.endDate });
+      .send({ doctorId: users.doctor2.id, cycleStart: notYet.startDate, cycleEnd: notYet.endDate });
     expect(tooEarly.status).toBe(400);
     expect(tooEarly.body.error).toContain('pas encore termine');
   });

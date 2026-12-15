@@ -535,10 +535,13 @@ async function loadManualRequest(sessionId, res) {
 
 /**
  * POST .../manual/record — the agent submits the MonCash transaction/reference
- * ID AFTER independently checking the approved receiving account. Moves the
- * request pending_external → pending_verification. Duplicate references are
- * rejected by uq_agent_payment_transaction_ref and the request is parked in
- * needs_review for supervisor reconciliation.
+ * ID AFTER independently checking the approved receiving account. AUTO-CONFIRM
+ * (migration 020, owner decision 2026-12): the request moves
+ * pending_external → verified in one step (verification_method 'agent_auto')
+ * and the payments row goes PAID immediately — no supervisor wait. The
+ * finalize (booking) step stays explicit. Duplicate references, price changes
+ * and payments-level collisions still park the request in needs_review for
+ * supervisor reconciliation.
  */
 router.post('/agent/sessions/:id/payment-request/manual/record', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
   const session = await loadSessionForAgent(req, res);
@@ -557,9 +560,21 @@ router.post('/agent/sessions/:id/payment-request/manual/record', authenticate, r
   if (paidPhone && !/^[+0-9 ()-]{5,20}$/.test(paidPhone)) {
     return res.status(400).json({ error: 'Nimewo telefòn pa valab' });
   }
+  // AUTO-CONFIRM (owner decision, 2026-12): recording the reference now
+  // TRUSTS it — no supervisor wait. The price re-check runs FIRST: a quote
+  // that no longer matches the CURRENT specialty price can never confirm
+  // (same wrong-amount safety rule the supervisor verify enforced).
+  const currentPrice = await specialtiesRepo.priceFor(request.specialty);
+  if (currentPrice === null || currentPrice !== request.amount) {
+    await paymentRequestsRepo.markNeedsReview(request.id, 'amount_mismatch');
+    await ops.recordEvent({ sessionId: session.id, eventType: 'payment_amount_mismatch', actorId: req.user.id, metadata: { requestId: request.id, expected: request.amount, current: currentPrice } });
+    return res.status(409).json({ error: 'Pri espesyalite a chanje depi demann lan — demann lan ale nan revizyon sipèvizè', needsReview: true });
+  }
+  // Record AND verify in ONE conditional UPDATE (migration 020: four-eyes
+  // allows self-verification only for method 'agent_auto').
   let updated;
   try {
-    updated = await paymentRequestsRepo.recordTransactionRef(request.id, {
+    updated = await paymentRequestsRepo.recordTransactionRefVerified(request.id, {
       transactionRef, paidPhone: paidPhone || null, enteredBy: req.user.id,
     });
   } catch (err) {
@@ -575,13 +590,47 @@ router.post('/agent/sessions/:id/payment-request/manual/record', authenticate, r
   if (!updated) {
     return res.status(409).json({ error: 'Demann lan chanje eta pandan operasyon an', status: (await paymentRequestsRepo.byId(request.id)).status });
   }
+  // The payments row goes PAID immediately (payments.transaction_id UNIQUE
+  // is the second duplicate referee — a reference that already bought a
+  // self-service payment parks the request for review, never double-spends).
+  let paymentRow = await paymentsRepo.findByOrderId(request.order_id);
+  if (!paymentRow) {
+    paymentRow = await paymentsRepo.create({ order_id: request.order_id, patient_id: request.patient_id, amount: request.amount, simulated: false });
+  }
+  if (!paymentRow || paymentRow.consultation_id) {
+    await paymentRequestsRepo.markNeedsReview(request.id, 'duplicate_transaction_reference');
+    await ops.recordEvent({ sessionId: session.id, eventType: 'duplicate_transaction_reference', actorId: req.user.id, metadata: { requestId: request.id, scope: 'payments' } });
+    return res.status(409).json({ error: 'Referans sa a deja egziste sou yon lòt peman — demann lan ale nan revizyon sipèvizè', needsReview: true });
+  }
+  try {
+    await paymentsRepo.markVerified(paymentRow.id, {
+      transaction_id: transactionRef,
+      verified_amount: request.amount,
+      provider_raw: {
+        manual: true, verificationMethod: 'agent_auto', verifiedBy: req.user.id,
+      },
+      simulated: false,
+    });
+  } catch (err) {
+    if (err && err.code === '23505') {
+      await paymentRequestsRepo.markNeedsReview(request.id, 'duplicate_transaction_reference');
+      await ops.recordEvent({ sessionId: session.id, eventType: 'duplicate_transaction_reference', actorId: req.user.id, metadata: { requestId: request.id, scope: 'payments' } });
+      return res.status(409).json({ error: 'Referans sa a deja egziste sou yon lòt peman — demann lan ale nan revizyon sipèvizè', needsReview: true });
+    }
+    throw err;
+  }
   await ops.recordEvent({
     sessionId: session.id, eventType: 'manual_transaction_recorded', actorId: req.user.id,
     metadata: { requestId: request.id, transactionRef, paidPhone: paidPhone || null },
   });
+  await ops.recordEvent({
+    sessionId: session.id, eventType: 'manual_payment_verified', actorId: req.user.id,
+    metadata: { requestId: request.id, verificationMethod: 'agent_auto', verifiedAmount: request.amount, currency: request.currency },
+  });
   if (hub(req)) {
     hub(req).publishToUser(session.patient_id, { type: 'payment:manual-recorded', requestId: request.id, sessionId: session.id });
-    hub(req).publishToUser(req.user.id, { type: 'agent:session-update', sessionId: session.id, paymentRequestId: request.id });
+    hub(req).publishToUser(session.patient_id, { type: 'payment:manual-verified', requestId: request.id, sessionId: session.id });
+    hub(req).publishToUser(req.user.id, { type: 'agent:session-update', sessionId: session.id, paymentRequestId: request.id, verified: true });
   }
   const notifications = require('../notifications/emit');
   notifications.emit({
@@ -590,7 +639,13 @@ router.post('/agent/sessions/:id/payment-request/manual/record', authenticate, r
     idempotencyKey: `payment-request:${request.id}:recorded`,
     ...notifications.COPY.manualPaymentRecorded,
   });
-  return res.status(201).json({ status: 'pending_verification', requestId: request.id, transactionRef });
+  notifications.emit({
+    userId: session.patient_id,
+    eventType: 'payment:manual-verified',
+    idempotencyKey: `payment-request:${request.id}:verified`,
+    ...notifications.COPY.manualPaymentVerified,
+  });
+  return res.status(201).json({ status: 'verified', requestId: request.id, verificationMethod: 'agent_auto', verifiedAt: updated.verified_at, transactionRef });
 }));
 
 /**
@@ -728,12 +783,18 @@ router.post('/agent/sessions/:id/call/start', authenticate, requireRole(...AGENT
   }
   const roomName = `assist_${session.id}`;
   const streamId = `${roomName}_${req.user.id}`;
-  const token = zegoCallGrant({
+  const grant = {
     appId: config.zegoCloudAppId, serverSecret: config.zegoCloudServerSecret,
     userId: req.user.id, roomName, streamId, ttlSeconds: 3600,
-  });
+  };
+  const token = zegoCallGrant(grant);
+  // UIKit prebuilt token — the agent's session screen renders ZEGO's actual
+  // call UI with it (same experience as the patient side); `token` stays for
+  // the express-engine fallback path.
+  const { zegoKitGrant } = require('../zego');
+  const kitToken = zegoKitGrant(grant);
   const attempt = await lifecycle.callStarted({ sessionId: session.id, actorId: req.user.id, channel: 'in_app_audio', hub: hub(req) });
-  return res.json({ provider: 'zego', token, roomName, streamId, appId: config.zegoCloudAppId, attemptId: attempt.id, audioOnly: true });
+  return res.json({ provider: 'zego', token, kitToken, roomName, streamId, appId: config.zegoCloudAppId, attemptId: attempt.id, audioOnly: true });
 }));
 
 router.post('/agent/sessions/:id/call/end', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {

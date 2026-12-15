@@ -50,6 +50,7 @@ import { Avatar, Spinner } from "@/components/ui/primitives";
 import { VerifiedBadge } from "@/components/ui/VerifiedBadge";
 import { SpecialtySelect, type SpecialtyOption } from "@/components/ui/SpecialtySelect";
 import { AssistAudioSession } from "@/lib/call/assist-audio";
+import { AssistPrebuiltSession } from "@/lib/call/assist-prebuilt";
 
 const STAGES = [
   ["form", "Fòm pasyan an"],
@@ -114,6 +115,7 @@ export default function AgentSessionPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [audio, setAudio] = useState(false);
+  const [prebuiltLive, setPrebuiltLive] = useState(false);
   const [micOn, setMicOn] = useState(true);
   const [seconds, setSeconds] = useState(0);
   /** Member-parity review phase (issue #31): a deliberate confirmation
@@ -136,6 +138,9 @@ export default function AgentSessionPage() {
   const [handoffTarget, setHandoffTarget] = useState("");
   const [agentsList, setAgentsList] = useState<{ agentId: string; name: string; username: string }[]>([]);
   const audioRef = useRef<AssistAudioSession | null>(null);
+  const prebuiltRef = useRef<AssistPrebuiltSession | null>(null);
+  const prebuiltLiveRef = useRef(false);
+  const prebuiltHostRef = useRef<HTMLDivElement | null>(null);
   const remoteRef = useRef<HTMLAudioElement | null>(null);
   const intakeHydratedFor = useRef<string | null>(null);
 
@@ -185,6 +190,31 @@ export default function AgentSessionPage() {
       if (type?.startsWith("agent:")) void refresh();
     });
   }, [socket, refresh]);
+
+  // ONLY LIVE CALLS: if the patient hung up / cancelled while the agent's
+  // audio was open, tear the local engine down immediately — the server
+  // already recorded the end (the agent:session-update event drives the
+  // refresh above), so this is pure client cleanup, never a second call/end.
+  useEffect(() => {
+    if (detail?.session.status === "active" || !audio) return;
+    prebuiltRef.current?.destroy();
+    prebuiltRef.current = null;
+    prebuiltLiveRef.current = false;
+    setPrebuiltLive(false);
+    audioRef.current?.disconnect();
+    audioRef.current = null;
+    setAudio(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.session.status]);
+
+  // WS-independent safety net: a slow poll keeps the page honest even when
+  // the socket drops (Vercel closes WS connections at the function's max
+  // duration; clients reconnect, but latency is real).
+  useEffect(() => {
+    if (!token) return;
+    const t = setInterval(() => { void refresh(); }, 10_000);
+    return () => clearInterval(t);
+  }, [token, refresh]);
 
   // While a payment request is money-in-flight (member paying on their
   // device, or the manual MonCash reference being recorded/verified), poll
@@ -277,17 +307,45 @@ export default function AgentSessionPage() {
     setBusy(true); setError(null);
     try {
       const t = await agentCallStart(token, sessionId);
+      setSeconds(0);
+      if (t.kitToken) {
+        // The ACTUAL Zego call screen (UIKit Prebuilt) — the same experience
+        // as the patient side: Zego's own participant tiles, mic/speaker
+        // chrome, timer, hang-up. Zego's hang-up ends the SERVER-side call
+        // too (never a silent leave).
+        const host = prebuiltHostRef.current;
+        if (!host) throw new Error("containè apèl la pa la");
+        const session = new AssistPrebuiltSession();
+        prebuiltRef.current = session;
+        await session.join({ container: host, roomName: t.roomName, kitToken: t.kitToken, onLeaveRoom: () => void endCall() });
+        prebuiltLiveRef.current = true;
+        setPrebuiltLive(true);
+        setAudio(true);
+        return;
+      }
+      // Deploy-skew fallback: the minimal express-engine room bridge.
       const s = new AssistAudioSession({ appId: t.appId, token: t.token, roomName: t.roomName, userId: user?.id ?? "agent" });
       s.attachRemote(remoteRef.current);
       await s.connect();
       audioRef.current = s;
-      setAudio(true); setSeconds(0);
+      setAudio(true);
     } catch (err) {
+      prebuiltRef.current?.destroy();
+      prebuiltRef.current = null;
+      prebuiltLiveRef.current = false;
+      setPrebuiltLive(false);
+      audioRef.current?.disconnect();
+      audioRef.current = null;
+      setAudio(false);
       setError(err instanceof ApiError ? err.message : "Odyo a pa konekte — pasyan an ap resevwa yon notifikasyon.");
     } finally { setBusy(false); }
   };
 
   const endCall = async (failureReason = "") => {
+    prebuiltRef.current?.destroy();
+    prebuiltRef.current = null;
+    prebuiltLiveRef.current = false;
+    setPrebuiltLive(false);
     audioRef.current?.disconnect();
     audioRef.current = null;
     setAudio(false);
@@ -366,6 +424,10 @@ export default function AgentSessionPage() {
   if (stageOverride) stage = stageOverride;
   // Wrap-up/completed sessions: the wrap-up panel drives the page.
   const inWrapUp = s.status === "wrap_up" || sessionOver;
+  // ONLY LIVE CALLS (investor-demo fix): a session the patient cancelled, or
+  // one that expired/failed, is OVER — the wizard and its call controls must
+  // never render for it, even for a moment.
+  const sessionDead = s.status === "cancelled" || s.status === "expired" || s.status === "failed";
   const stageIndex = sessionOver ? 5 : s.status === "wrap_up" ? 4 : STAGES.findIndex(([key]) => key === stage);
 
   const dur = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -427,18 +489,32 @@ export default function AgentSessionPage() {
 
       {error && <div className="banner banner-error" role="alert">{error}</div>}
 
-      {/* Stage indicator — advances automatically with the server state */}
-      <ol className="stage-bar" aria-label="Etap yo">
-        {STAGES.map(([key, label], i) => (
-          <li key={key} className={i === stageIndex ? "current" : i < stageIndex ? "done" : ""}>{label}</li>
-        ))}
-      </ol>
+      {sessionDead && (
+        <div className="banner banner-error" role="status">
+          <strong>Sesyon an fini — pasyan an te anile oswa li te kite apèl la.</strong>
+          <p className="muted small">
+            Pa gen apèl ki ka louvri sou yon sesyon ki pa aktif — sèlman apèl an vi yo louvri.
+            Tann yon nouvo demann nan fil apèl la.
+          </p>
+        </div>
+      )}
 
+      {/* Stage indicator — advances automatically with the server state */}
+      {!sessionDead && (
+        <ol className="stage-bar" aria-label="Etap yo">
+          {STAGES.map(([key, label], i) => (
+            <li key={key} className={i === stageIndex ? "current" : i < stageIndex ? "done" : ""}>{label}</li>
+          ))}
+        </ol>
+      )}
+
+      {!sessionDead && (
       <div className="workspace-grid">
         {/* Zone A: call panel */}
         <section className="panel" aria-labelledby="callp">
           <div className="panel-head"><h2 id="callp">Apèl</h2>{audio && <span className="call-timer">{dur}</span>}</div>
           <audio ref={remoteRef} className="hidden-audio" />
+          <div ref={prebuiltHostRef} className={`zego-call-host ${prebuiltLive ? "live" : ""}`} aria-label="Ekran apèl Zego a" />
           <div className="stack">
             {!audio && s.status === "active" && (
               <button className="btn btn-primary" onClick={startCall} disabled={busy}>
@@ -770,10 +846,10 @@ export default function AgentSessionPage() {
                       autoComplete="off"
                     />
                     <button className="btn btn-primary" type="submit" disabled={busy || !manualRef.trim()}>
-                      Anrejistre referans lan — tann verifikasyon
+                      Anrejistre referans lan — konfime otomatik
                     </button>
                   </form>
-                  <p className="tiny muted">Pa finis apèl la pandan pwosesis peman an. Pa mande PIN oswa OTP — entèdi.</p>
+                  <p className="tiny muted">Referans lan konfime peman an touswit — pa gen tann sipèvizè. Pa mande PIN oswa OTP — entèdi.</p>
                   <div className="btn-row">
                     <button className="btn btn-sm" disabled={busy}
                       onClick={() => act(() => agentCancelPaymentRequest(token!, sessionId!))}>
@@ -928,6 +1004,7 @@ export default function AgentSessionPage() {
           )}
         </section>
       </div>
+      )}
 
       {/* Audit trail */}
       <section className="panel" aria-labelledby="evts">
