@@ -178,6 +178,44 @@ describe('queue + routing (brief #7)', () => {
     expect(after.body.status).toBe('none');
   });
 
+  it('an EXPIRED offer never parks the session — the lazy sweep un-parks it on a plain queue read (no cron)', async () => {
+    // Reproduce the production incident: an offer whose window passed but
+    // whose row was never flipped to 'expired' (no cron configured). The
+    // partial unique index still sees it as open → every re-route fails with
+    // assignment_contention → the patient waits forever with agents online.
+    const { query } = await import('../src/db.js');
+    // patient requests while agent1 is OFFLINE → honest waiting…
+    await r.post('/api/agent/presence').set('Authorization', `Bearer ${token.agent}`).send({ availability: 'offline' });
+    const ask = await r.post('/api/assist/requests')
+      .set('Authorization', `Bearer ${token.patient}`).send({});
+    expect([200, 201]).toContain(ask.status);
+    const sessionId = ask.body.sessionId;
+    // …then force the stuck state: session 'offered' + an already-expired
+    // offer row still holding status 'offered'.
+    const agentRow = (await query(`SELECT id FROM users WHERE username = 't.agent'`)).rows[0];
+    await query(`UPDATE agent_sessions SET status = 'offered' WHERE id = $1`, [sessionId]);
+    await query(
+      `INSERT INTO agent_assignments (id, session_id, agent_id, status, offered_at, expires_at)
+       VALUES ($1, $2, $3, 'offered', now() - interval '10 minutes', now() - interval '9 minutes')`,
+      [`aoff_stuck_${sessionId.slice(-8)}`, sessionId, agentRow.id],
+    );
+    // Bring the agent online. A PLAIN queue read (the 15s poll) must heal it.
+    await readyAgent('t.agent', token.agent);
+    const queue = await r.get('/api/agent/queue').set('Authorization', `Bearer ${token.agent}`);
+    expect(queue.body.offers.length).toBe(1);
+    // The stale row was flipped and a FRESH offer was created for the session.
+    const stale = (await query(
+      `SELECT status FROM agent_assignments WHERE session_id = $1 ORDER BY offered_at ASC`, [sessionId],
+    )).rows;
+    expect(stale[0].status).toBe('expired');
+    expect(stale[stale.length - 1].status).toBe('offered');
+    // And the patient is honestly connecting again.
+    const cur = await r.get('/api/assist/requests/current').set('Authorization', `Bearer ${token.patient}`);
+    expect(cur.body.status).toBe('connecting');
+    // Tidy: cancel so later suites start clean.
+    await r.post('/api/assist/requests/current/cancel').set('Authorization', `Bearer ${token.patient}`);
+  });
+
   it('supervisor sees the live operational overview (brief #18)', async () => {
     const res = await r.get('/api/agent/ops/overview').set('Authorization', `Bearer ${token.supervisor}`);
     expect(res.status).toBe(200);

@@ -188,7 +188,14 @@ describe('admin payout overview (GET /api/admin/payouts)', () => {
 
     const currentCycleEntry = res.body.cycles.find((c) => c.endDate === res.body.currentCycle.endDate);
     expect(currentCycleEntry).toBeTruthy();
-    expect(currentCycleEntry.due).toBe(false); // current cycle is not settleable yet
+    // The due flag follows the settlement rule: a cycle becomes due on its END
+    // DAY ("payouts run on the 15th and the 30th" — settling an end-day cycle
+    // is by design). Assert the rule itself so the test passes on ANY day:
+    // due ⇔ cycle end date has arrived (app timezone, America/Port-au-Prince).
+    const todayInAppTz = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Port-au-Prince', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date());
+    expect(currentCycleEntry.due).toBe(res.body.currentCycle.endDate <= todayInAppTz);
     const doc = currentCycleEntry.doctors.find((d) => d.doctorId === users.doctor.id);
     expect(doc.amount).toBeGreaterThanOrEqual(1000);
     expect(doc.earningCount).toBeGreaterThanOrEqual(2);
@@ -322,10 +329,19 @@ describe('settlement (POST /api/admin/payouts/settle)', () => {
       .send({ doctorId: users.doctor.id, cycleStart: olderCycle.startDate, cycleEnd: olderCycle.endDate });
     expect(none.status).toBe(409); // doctor1 has no AVAILABLE earnings left
 
-    const future = cycles.cycleForInstant(new Date());
+    // A cycle whose end has NOT yet arrived → 400. Use the NEXT cycle, not the
+    // current one: on payout days (the 15th / last day) the current cycle's
+    // end date HAS arrived and is settleable by design, so only the cycle
+    // after it is guaranteed strictly future on every calendar day.
+    const current = cycles.cycleForInstant(new Date());
+    // Midday UTC + 1 day: cycleForInstant evaluates in app time (UTC-5), so
+    // stepping off the end date needs BOTH the next calendar day AND a midday
+    // instant, else the timezone swings us back into the current cycle.
+    const next = cycles.cycleForInstant(new Date(new Date(`${current.endDate}T12:00:00Z`).getTime() + 86_400_000));
+    expect(next.endDate > current.endDate).toBe(true);
     const tooEarly = await r.post('/api/admin/payouts/settle')
       .set('Authorization', `Bearer ${token.admin}`)
-      .send({ doctorId: users.doctor2.id, cycleStart: future.startDate, cycleEnd: future.endDate });
+      .send({ doctorId: users.doctor2.id, cycleStart: next.startDate, cycleEnd: next.endDate });
     expect(tooEarly.status).toBe(400);
     expect(tooEarly.body.error).toContain('pas encore termine');
   });
