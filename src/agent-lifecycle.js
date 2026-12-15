@@ -413,6 +413,17 @@ async function completeSession({ sessionId, agentId, outcome, outcomeNote = '', 
   const updated = await ops.updateSession(sessionId, {
     status: 'completed', outcome, outcome_note: outcomeNote, ended_at: new Date(),
   });
+  // Migration 021 sweep: an UNFINALIZED manual payment on an ended session
+  // is dead — cancel it so it can never block the member's next request.
+  // Verified rows are untouched (that money is already trusted).
+  const paymentRequestsRepo = require('./repos/agent-payment-requests.js');
+  const cancelledPayments = await paymentRequestsRepo.cancelInFlightForSession(sessionId);
+  if (cancelledPayments.length) {
+    await ops.recordEvent({
+      sessionId, eventType: 'manual_payment_cancelled_on_completion', actorId: agentId,
+      metadata: { requestIds: cancelledPayments, reason: 'session_ended' },
+    });
+  }
   const entry = await ops.queueEntryFor(sessionId);
   if (entry) {
     await require('./db').query(

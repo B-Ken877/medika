@@ -22,8 +22,8 @@ const STATUS_COPY: Record<string, { title: string; body: string; done?: boolean 
     body: "Yon demann MonCash manyèl ap fèt pou ou ({amount}). Tann enstriksyon ajan an — ou ap resevwa demann nan sou telefòn ou. Pa pataje kòd sekirite ou ak pèsonn.",
   },
   pending_verification: {
-    title: "Peman an ap tèd verifye",
-    body: "Referans MonCash ou anrejistre. N ap verifye tranzaksyon an — konsiltasyon an PA poko konfime.",
+    title: "Peman an ap tèd yon tès siplemantè",
+    body: "Referans MonCash ou anrejistre. Nouvo sistèm nan konfime peman otomatik — demann sa a soti nan yon veyon pi ansyen epi yon ekip Medika ap verifye l. Konsiltasyon an poko konfime jouk verifikasyon an fini.",
   },
   verified: {
     title: "Peman an verifye!",

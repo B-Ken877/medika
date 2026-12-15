@@ -32,11 +32,11 @@ describe('db/migrations-bundle.js', () => {
     }
   });
 
-  it('keys sort so that migrations apply in filename order (001 → 020)', () => {
+  it('keys sort so that migrations apply in filename order (001 → 021)', () => {
     const names = Object.keys(bundle);
     const sorted = [...names].sort();
     expect(names).toEqual(sorted);
     expect(names[0]).toMatch(/^001_/);
-    expect(names[names.length - 1]).toMatch(/^020_/);
+    expect(names[names.length - 1]).toMatch(/^021_/);
   });
 });

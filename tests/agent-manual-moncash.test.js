@@ -410,6 +410,45 @@ describe('manual external MonCash — AUTO-CONFIRM (migrations 018+020, issue #1
     await query(`DELETE FROM payments WHERE order_id = 'ORD_SELF_1'`);
   });
 
+  it('a stale manual request on an ENDED session never haunts the member (no popup, no block)', async () => {
+    // The pre-auto-confirm demo left a pending_verification row behind; its
+    // session ended long ago. The member's /current must NOT surface it on
+    // refresh, and it must NOT block a NEW payment request in the next
+    // session (money-in-flight is scoped to live sessions).
+    const { recordTransactionRef } = await import('../src/repos/agent-payment-requests.js');
+    const sOld = await openActiveSession(token.patient2, token.agent);
+    await fillIntake(sOld, 'Medecine Generale');
+    const created = await r.post(`/api/agent/sessions/${sOld}/payment-request`)
+      .set('Authorization', `Bearer ${token.agent}`).send({ method: 'manual_external' });
+    expect(created.status).toBe(201);
+    await recordTransactionRef(created.body.id, { transactionRef: 'MC-OLD-LEGACY-01', enteredBy: 'agent_t1' });
+
+    // While the session is live the member still sees the request…
+    let cur = await r.get('/api/assist/payment-requests/current')
+      .set('Authorization', `Bearer ${token.patient2}`);
+    expect(cur.body.status).toBe('pending_verification');
+
+    // …and once the session ENDS, the stale row stops surfacing.
+    await r.post(`/api/agent/sessions/${sOld}/call/end`).set('Authorization', `Bearer ${token.agent}`).send({});
+    const done = await r.post(`/api/agent/sessions/${sOld}/complete`)
+      .set('Authorization', `Bearer ${token.agent}`).send({ outcome: 'payment_pending' });
+    expect(done.status).toBe(200);
+    cur = await r.get('/api/assist/payment-requests/current')
+      .set('Authorization', `Bearer ${token.patient2}`);
+    expect(cur.body.status).toBe('none');
+
+    // …and it does not block a NEW payment request in the next session.
+    const sNew = await openActiveSession(token.patient2, token.agent);
+    await fillIntake(sNew, 'Medecine Generale');
+    const fresh = await r.post(`/api/agent/sessions/${sNew}/payment-request`)
+      .set('Authorization', `Bearer ${token.agent}`).send({ method: 'manual_external' });
+    expect(fresh.status).toBe(201);
+    await r.post(`/api/agent/sessions/${sNew}/payment-request/cancel`)
+      .set('Authorization', `Bearer ${token.agent}`);
+    await r.post(`/api/agent/sessions/${sNew}/complete`)
+      .set('Authorization', `Bearer ${token.agent}`).send({ outcome: 'payment_pending' });
+  });
+
   it('no automatic expiry: a manual request past any wall-clock time stays pending_external', async () => {
     const s6 = await openActiveSession(token.patient2, token.agent);
     await fillIntake(s6);
