@@ -17,6 +17,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth/context";
 import { useSocket } from "@/lib/ws/socket-context";
 import { ApiError } from "@/lib/api/client";
@@ -38,6 +39,7 @@ const PRESENCE_LABEL: Record<string, string> = {
 export default function AgentHomePage() {
   const { token, user } = useAuth();
   const { socket } = useSocket();
+  const router = useRouter();
   const [dash, setDash] = useState<AgentDashboard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -75,6 +77,19 @@ export default function AgentHomePage() {
     setBusy(true); setError(null);
     try { await fn(); await refresh(); }
     catch (err) { setError(err instanceof ApiError ? err.message : "Aksyon pa reyisi."); }
+    finally { setBusy(false); }
+  };
+
+  /** ONE CLICK, STRAIGHT TO THE CALL (owner decision): Accepting an offer
+   *  navigates DIRECTLY to the session screen, which auto-joins the audio —
+   *  there is no "return to session" hop and no second "start call" press. */
+  const acceptOffer = async (assignmentId: string) => {
+    if (busy || !token) return;
+    setBusy(true); setError(null);
+    try {
+      const res = await agentAcceptOffer(token, assignmentId);
+      router.push(`/app/agent/session/${res.sessionId}`);
+    } catch (err) { setError(err instanceof ApiError ? err.message : "Aksyon pa reyisi."); }
     finally { setBusy(false); }
   };
 
@@ -181,7 +196,7 @@ export default function AgentHomePage() {
                       </p>
                     </div>
                     <div className="btn-row">
-                      <button className="btn btn-primary" disabled={busy} onClick={() => act(() => agentAcceptOffer(token, o.assignmentId))}>Aksepte</button>
+                      <button className="btn btn-primary" disabled={busy} onClick={() => acceptOffer(o.assignmentId)}>Aksepte</button>
                       <button className="btn" disabled={busy} onClick={() => act(() => agentDeclineOffer(token, o.assignmentId))}>Refize</button>
                     </div>
                   </li>
