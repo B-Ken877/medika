@@ -35,7 +35,11 @@ describe("agent console redesign keeps all functionality", () => {
   });
 
   it("keeps the offer queue: accept/decline with the original strings", () => {
-    expect(page).toContain("agentAcceptOffer(token, o.assignmentId)");
+    // ONE CLICK, STRAIGHT TO THE CALL: accept navigates to the session page,
+    // which auto-joins the audio — no "return to session" hop, no second
+    // "start call" press.
+    expect(page).toContain("agentAcceptOffer(token, assignmentId)");
+    expect(page).toContain("router.push(`/app/agent/session/${res.sessionId}`)");
     expect(page).toContain("agentDeclineOffer(token, o.assignmentId)");
     expect(page).toContain(">Aksepte</button>");
     expect(page).toContain(">Refize</button>");

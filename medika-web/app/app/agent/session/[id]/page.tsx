@@ -143,6 +143,10 @@ export default function AgentSessionPage() {
   const prebuiltHostRef = useRef<HTMLDivElement | null>(null);
   const remoteRef = useRef<HTMLAudioElement | null>(null);
   const intakeHydratedFor = useRef<string | null>(null);
+  // ONE CLICK, STRAIGHT TO THE CALL: the audio joins itself when the session
+  // turns ACTIVE (Accept on the dashboard lands here mid-join). The manual
+  // button is only the failure-recovery retry.
+  const autoCallFor = useRef<string | null>(null);
 
   const payReq = detail?.paymentRequest ?? null;
   const chosenDoctorId = detail?.session.chosenDoctorId ?? null;
@@ -190,6 +194,23 @@ export default function AgentSessionPage() {
       if (type?.startsWith("agent:")) void refresh();
     });
   }, [socket, refresh]);
+
+  // AUTO-JOIN: the moment the session is ACTIVE the agent's audio starts by
+  // itself — no "start call" step. Accepting on the dashboard lands here and
+  // the mic prompt + Zego screen appear on their own. ONE attempt per
+  // session: a failed auto-join is never retried in a loop — the panel then
+  // shows the manual retry button instead.
+  useEffect(() => {
+    const st = detail?.session;
+    if (!st || st.sessionId !== sessionId || !token) return;
+    if (st.status !== "active" || st.callEndedAt) return;
+    if (audio || prebuiltRef.current || audioRef.current) return;
+    if (busy) return;
+    if (autoCallFor.current === st.sessionId) return;
+    autoCallFor.current = st.sessionId;
+    void startCall();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.session.status, detail?.session.sessionId, detail?.session.callEndedAt, audio, token]);
 
   // ONLY LIVE CALLS: if the patient hung up / cancelled while the agent's
   // audio was open, tear the local engine down immediately — the server

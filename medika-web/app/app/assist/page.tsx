@@ -145,6 +145,20 @@ function AssistScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status?.status, status?.sessionId, token]);
 
+  // ONE CLICK, STRAIGHT TO THE CALL: the microphone-permission prompt fires
+  // AS SOON AS the request exists — while the member is still in the queue —
+  // so the browser asks by itself and, the moment the agent accepts, the
+  // call joins instantly with no extra tap and no second prompt.
+  const micProbedFor = useRef<string | null>(null);
+  useEffect(() => {
+    const sid = status?.sessionId;
+    if (!sid || !["waiting", "connecting"].includes(status?.status ?? "")) return;
+    if (micProbedFor.current === sid || audioRef.current || prebuiltRef.current) return;
+    micProbedFor.current = sid;
+    void ensureMicAccess();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status?.status, status?.sessionId]);
+
   // Call duration ticks only while audio is live.
   useEffect(() => {
     if (!audio) return;
