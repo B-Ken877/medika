@@ -19,7 +19,7 @@ import { specialtyLabel } from "@/lib/labels";
 const STATUS_COPY: Record<string, { title: string; body: string; done?: boolean }> = {
   pending_external: {
     title: "Ajan an ap prepare peman MonCash lan",
-    body: "Yon demann MonCash manyèl ap fèt pou ou ({amount}). Tann enstriksyon ajan an — ou ap resevwa demann nan sou telefòn ou. Pa pataje kòd sekirite ou ak pèsonn.",
+    body: "Yon demann MonCash manyèl ap fèt pou ou ({amount}). Lè demann nan rive sou telefòn ou, antre KÒD SEKIRITE OU menm sou telefòn ou — AVAN w konfime peman an. Pa pataje kòd sa a ak pèsonn, menm ak ajan Medika a.",
   },
   pending_verification: {
     title: "Peman an ap tèd yon tès siplemantè",
@@ -27,7 +27,7 @@ const STATUS_COPY: Record<string, { title: string; body: string; done?: boolean 
   },
   verified: {
     title: "Peman an verifye!",
-    body: "Verifikasyon an fini. Ajan an ap finalize konsiltasyon ou kounye a.",
+    body: "Verifikasyon an fini — ou poko bezwen antre kòd sekirite ou ankò. Ajan an ap finalize konsiltasyon ou kounye a.",
     done: true,
   },
   needs_review: {
@@ -36,7 +36,7 @@ const STATUS_COPY: Record<string, { title: string; body: string; done?: boolean 
   },
   paid: {
     title: "Peman konfime!",
-    body: "Konsiltasyon ou kreye — jwenn l nan tablodbò ou avèk konvèsasyon an ladan l.",
+    body: "Konsiltasyon ou kreye — jwenn l nan tablodbò ou avèk konvèsasyon an ladan l. Ou poko bezwen antre kòd sekirite ou ankò.",
     done: true,
   },
 };
@@ -71,7 +71,9 @@ export function MemberManualPaymentBanner({ request, onDismiss }: {
             {request.doctorName ? ` · ${request.doctorName}` : ""}.
           </p>
           <p className="tiny muted">
-            MonCash manyèl (Faz 1): ou antre kòd sekirite ou SOU TELEFÒN OU LI MENM — pèsonn pa ka mande l.
+            {copy.done
+              ? "Peman an fin trete — pa gen kòd pou w antre ankò."
+              : "MonCash manyèl (Faz 1): ou antre kòd sekirite ou SOU TELEFÒN OU LI MENM — pèsonn pa ka mande l."}
           </p>
           {onDismiss && (
             <button className="btn btn-primary btn-block" onClick={onDismiss}>
