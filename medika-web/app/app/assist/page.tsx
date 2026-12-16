@@ -4,30 +4,30 @@
  * Pale ak yon ajan Medika — the DIRECT in-app call experience.
  *
  * Arriving here IS the request: the page creates-or-retrieves the assistance
- * request immediately (server-idempotent) and renders the live call screen —
+ * request immediately (server-idempotent) and renders the live queue screen —
  * no phone number, no callback form as the default experience. When the
- * agent accepts, the mic-permission check and the ZEGO audio session start
- * AUTOMATICALLY (one token fetch per session, guarded against rerenders and
- * WS reconnects); the only extra actions ever shown are the smallest
- * permission/enable-audio affordances a browser can legally require — never
- * a second consultation request. Callback stays a SECONDARY fallback,
- * collapsed behind a disclosure while waiting, and never blocks the queue.
+ * agent accepts (status → connected) the page navigates to the FULL-SCREEN
+ * call screen /app/assist/call (owner request) — the same proven experience
+ * as the doctor↔patient consultation call: the express-engine ZegoCallSession
+ * and the .call-shell screen, not a UIKit Prebuilt embed. The mic-permission
+ * prompt fires HERE while the member is still queued (issue #167) so the call
+ * joins with no extra tap. Callback stays a SECONDARY fallback, collapsed
+ * behind a disclosure while waiting, and never blocks the queue.
  *
  * Preserved from the previous contract: WebSocket updates + 8s polling
  * fallback, honest queue position, agent identity, working cancel, ?doctor=
- * preference (issue #156), agent-only entry (issue #156/#158).
+ * preference (issue #156), agent-only entry (issue #156/#158), wrap-up
+ * recovery (a fresh consultation starts a NEW session).
  */
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth/context";
 import {
   requestAssistance, getAssistStatus, cancelAssistance,
-  requestCallback, getCurrentCallback, getAssistCallToken, endAssistCall,
+  requestCallback, getCurrentCallback,
   type AssistStatus, type AssistCallback,
 } from "@/lib/api/endpoints";
 import { ApiError } from "@/lib/api/client";
-import { AssistAudioSession } from "@/lib/call/assist-audio";
-import { AssistPrebuiltSession } from "@/lib/call/assist-prebuilt";
 import { useSocket } from "@/lib/ws/socket-context";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -57,37 +57,19 @@ function AssistScreen() {
   const { token, user } = useAuth();
   const { socket } = useSocket();
   const searchParams = useSearchParams();
+  const router = useRouter();
   const [status, setStatus] = useState<AssistStatus | null>(null);
   const [callback, setCallback] = useState<AssistCallback | { status: "none" } | null>(null);
   const [phone, setPhone] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [audio, setAudio] = useState<{ roomName: string } | null>(null);
-  const audioRef = useRef<AssistAudioSession | null>(null);
-  // ZegoUIKitPrebuilt — the ACTUAL Zego call screen (engine + chrome), shown
-  // when the backend issues a kitToken; the express bridge above is the
-  // deploy-skew fallback.
-  const prebuiltRef = useRef<AssistPrebuiltSession | null>(null);
-  const prebuiltHostRef = useRef<HTMLDivElement | null>(null);
-  const [prebuiltLive, setPrebuiltLive] = useState(false);
-  const leavingRef = useRef(false);
-  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
-  const [micOn, setMicOn] = useState(true);
-  const [callSeconds, setCallSeconds] = useState(0);
-  // Microphone / audio-session failure states — each has the SMALLEST
-  // possible recovery action, never a callback form or a second request.
-  const [micDenied, setMicDenied] = useState(false);
-  const [micUnavailable, setMicUnavailable] = useState<string | null>(null);
-  const [audioFailed, setAudioFailed] = useState(false);
-  const [audioBlocked, setAudioBlocked] = useState(false);
   const [cbOpen, setCbOpen] = useState(false);
   /** ?doctor= — the patient-requested doctor PREFERENCE (issue #156). */
   const doctorParam = searchParams.get("doctor");
   const autoRequested = useRef(false);
-  /** The session id the audio AUTO-START already ran for — rerenders and WS
-   *  reconnects must never re-fetch a call token for the same session. */
-  const autoAudioFor = useRef<string | null>(null);
+  const [micDenied, setMicDenied] = useState(false);
+  const [micUnavailable, setMicUnavailable] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!token) return;
@@ -134,58 +116,31 @@ function AssistScreen() {
     });
   }, [socket, refresh]);
 
-  // AUTO-CONNECT: the moment the agent accepts (status → connected), fetch
-  // ONE call token and establish the audio session — no second click.
+  // THE CALL IS ITS OWN SCREEN (owner request): the moment the agent
+  // accepts, navigate to the full-screen consultation-style call. ONE
+  // navigation per session — rerenders and WS reconnects never re-fire.
+  const navigatedFor = useRef<string | null>(null);
   useEffect(() => {
     const sid = status?.sessionId;
-    if (status?.status !== "connected" || !sid || !token) return;
-    if (autoAudioFor.current === sid || audioRef.current) return;
-    autoAudioFor.current = sid;
-    void startAudio();
+    if (status?.status !== "connected" || !sid) return;
+    if (navigatedFor.current === sid) return;
+    navigatedFor.current = sid;
+    void router.push("/app/assist/call");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status?.status, status?.sessionId, token]);
+  }, [status?.status, status?.sessionId]);
 
   // ONE CLICK, STRAIGHT TO THE CALL: the microphone-permission prompt fires
   // AS SOON AS the request exists — while the member is still in the queue —
-  // so the browser asks by itself and, the moment the agent accepts, the
-  // call joins instantly with no extra tap and no second prompt.
+  // so the call screen joins instantly with no extra tap and no second prompt.
   const micProbedFor = useRef<string | null>(null);
   useEffect(() => {
     const sid = status?.sessionId;
     if (!sid || !["waiting", "connecting"].includes(status?.status ?? "")) return;
-    if (micProbedFor.current === sid || audioRef.current || prebuiltRef.current) return;
+    if (micProbedFor.current === sid) return;
     micProbedFor.current = sid;
     void ensureMicAccess();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status?.status, status?.sessionId]);
-
-  // Call duration ticks only while audio is live.
-  useEffect(() => {
-    if (!audio) return;
-    const t = setInterval(() => setCallSeconds((s) => s + 1), 1_000);
-    return () => clearInterval(t);
-  }, [audio]);
-
-  // Teardown: wrap-up / cancellation / leaving the screen releases the mic
-  // and the ZEGO engine — audio resources are never leaked mid-navigation,
-  // and failure banners never bleed into the NEXT call.
-  useEffect(() => {
-    if (["wrap_up", "none"].includes(status?.status ?? "none")) {
-      audioRef.current?.disconnect();
-      audioRef.current = null;
-      setAudio(null);
-      prebuiltRef.current?.destroy();
-      prebuiltRef.current = null;
-      setPrebuiltLive(false);
-      setMicDenied(false); setMicUnavailable(null); setAudioFailed(false); setAudioBlocked(false);
-    }
-  }, [status?.status]);
-  useEffect(() => () => {
-    audioRef.current?.disconnect();
-    audioRef.current = null;
-    prebuiltRef.current?.destroy();
-    prebuiltRef.current = null;
-  }, []);
 
   /** Explicit mic-permission probe so denial is a KNOWN state with a clear
    *  recovery path (browser prompts here, exactly at call-entry). */
@@ -209,114 +164,12 @@ function AssistScreen() {
     }
   };
 
-  /** The patient left via Zego's OWN hang-up button — end the SERVER-side
-   *  session too: a silent leave would strand the agent in a dead room and
-   *  leave the consultation stuck "connected". */
-  const leaveFromPrebuilt = async () => {
-    if (leavingRef.current) return;
-    leavingRef.current = true;
-    try {
-      prebuiltRef.current?.destroy();
-      prebuiltRef.current = null;
-      setPrebuiltLive(false);
-      if (token && status?.sessionId) { try { await endAssistCall(token, status.sessionId); } catch { /* wrap-up state still recorded server-side */ } }
-      void refresh();
-    } finally { leavingRef.current = false; }
-  };
-
-  const startAudio = async (isRetry = false) => {
-    if (!token || !status?.sessionId || busy || audioRef.current || prebuiltRef.current) return;
-    setBusy(true); setError(null); setAudioFailed(false);
-    try {
-      if (!(await ensureMicAccess())) return; // micDenied / micUnavailable UI shown
-      const t = await getAssistCallToken(token, status.sessionId);
-      setCallSeconds(0);
-      if (t.kitToken) {
-        // The ACTUAL Zego call screen (UIKit Prebuilt) inside the host —
-        // Zego's own participant tiles, mic/speaker chrome, timer, hang-up.
-        const host = prebuiltHostRef.current;
-        if (!host) throw new Error("call container not mounted");
-        const session = new AssistPrebuiltSession();
-        prebuiltRef.current = session;
-        await session.join({ container: host, roomName: t.roomName, kitToken: t.kitToken, onLeaveRoom: () => void leaveFromPrebuilt() });
-        setPrebuiltLive(true);
-        setAudioBlocked(false);
-        return;
-      }
-      // Deploy-skew fallback: the minimal express-engine room bridge.
-      const session = new AssistAudioSession({ appId: t.appId, token: t.token, roomName: t.roomName, userId: user?.id ?? "patient", onAutoplayBlocked: () => setAudioBlocked(true) });
-      session.attachRemote(remoteAudioRef.current);
-      await session.connect();
-      audioRef.current = session;
-      setAudio({ roomName: t.roomName });
-      setAudioBlocked(false);
-    } catch (err) {
-      prebuiltRef.current?.destroy();
-      prebuiltRef.current = null;
-      audioRef.current?.disconnect();
-      audioRef.current = null;
-      // ONE silent auto-retry with a FRESH token (new engine instance, new
-      // grant) — the most common real-world failure is the same-user rejoin
-      // race right after a page refresh; the second attempt succeeds once
-      // the old socket is fully gone. Mic refusals are NOT retried: the
-      // member must act on the permission prompt first.
-      const micBlocked = micDenied || Boolean(micUnavailable);
-      if (!isRetry && !micBlocked) {
-        setTimeout(() => { void startAudio(true); }, 2500);
-        return;
-      }
-      setAudioFailed(true);
-      // Distinguish the recoverable causes so the member sees the RIGHT next
-      // step instead of one generic failure (issue: "Antre nan chanm apèl la
-      // echwe" for everything).
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else if (err instanceof Error && err.message === "join_timeout") {
-        setError("Koneksyon apèl la twò lontan — tcheke entènèt ou, epi klike « Rekonekte odyo a ».");
-      } else {
-        setError("Antre nan chanm apèl la echwe — klike « Rekonekte odyo a ». Si sa kontinye, rafrechi paj la.");
-      }
-    } finally { setBusy(false); }
-  };
-
-  const hangUp = async () => {
-    audioRef.current?.disconnect();
-    audioRef.current = null;
-    setAudio(null);
-    prebuiltRef.current?.destroy();
-    prebuiltRef.current = null;
-    setPrebuiltLive(false);
-    if (token && status?.sessionId) { try { await endAssistCall(token, status.sessionId); } catch { /* wrap-up state still recorded server-side */ } }
-    void refresh();
-  };
-
-  const toggleMic = () => {
-    const on = audioRef.current?.toggleMic() ?? micOn;
-    setMicOn(on);
-  };
-
-  /** Smallest autoplay-policy recovery: replay the remote stream on the
-   *  user's click — never a form, never a second request. */
-  const enableRemoteAudio = async () => {
-    const ok = await audioRef.current?.resumeRemoteAudio();
-    if (ok) setAudioBlocked(false);
-  };
-
-  const retryAudio = async () => {
-    // A deliberate retry may fetch a fresh token — clear the auto-guard.
-    autoAudioFor.current = null;
-    await startAudio();
-  };
-
   const cancel = async () => {
     if (!token || busy) return;
     setBusy(true);
     try {
       await cancelAssistance(token);
-      audioRef.current?.disconnect();
-      audioRef.current = null;
-      setAudio(null);
-      autoAudioFor.current = null;
+      autoRequested.current = false;
       await refresh();
     } finally { setBusy(false); }
   };
@@ -327,8 +180,9 @@ function AssistScreen() {
   const startNewRequest = async () => {
     if (!token || busy) return;
     setBusy(true); setError(null);
-    setMicDenied(false); setMicUnavailable(null); setAudioFailed(false); setAudioBlocked(false);
-    autoAudioFor.current = null;
+    setMicDenied(false); setMicUnavailable(null);
+    autoRequested.current = false;
+    navigatedFor.current = null;
     try {
       setStatus(await requestAssistance(token, doctorParam ? { preferredDoctorId: doctorParam } : undefined));
       setCallback(await getCurrentCallback(token));
@@ -359,7 +213,6 @@ function AssistScreen() {
   }
 
   const st = status?.status ?? "none";
-  const dur = `${Math.floor(callSeconds / 60)}:${String(callSeconds % 60).padStart(2, "0")}`;
   const liveCallback = callback && "callbackId" in callback && !["completed", "cancelled", "failed"].includes(callback.status) ? callback : null;
   /** The face of the call: the agent's initials once known, otherwise the
    *  Medika mark — a calling screen always shows WHO you are reaching. */
@@ -381,15 +234,10 @@ function AssistScreen() {
         <div className="panel-head"><h2 id="assist-call">Apèl la</h2></div>
 
         <div className={`call-stage ${st === "connected" ? "live" : ""} ${st === "wrap_up" ? "ended" : ""}`}>
-          {/* Remote voice lives here — attached to the ZEGO session. */}
-          {(st === "connected" || audio) && (
-            <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only-remote-audio" />
-          )}
-
           {/* Calling screen: pulsing avatar while reaching the agent, steady
               glow once live, dimmed face when the call is over. */}
           <div
-            className={`call-avatar ${ringing ? "pulsing" : ""} ${st === "connected" && audio ? "live" : ""}`}
+            className={`call-avatar ${ringing ? "pulsing" : ""} ${st === "connected" ? "live" : ""}`}
             aria-hidden="true"
           >
             {who}
@@ -403,107 +251,29 @@ function AssistScreen() {
             <p className="call-sub">Pozisyon ou nan keu a: {status.position}</p>
           )}
 
-          {/* ZEGO's ACTUAL call screen (UIKit Prebuilt) — mounted ALWAYS (like
-              the agent side) so joinRoom always has a live host element even
-              when the status flips mid-join (poll/WS → wrap_up race used to
-              unmount it and fail with "call container not mounted");
-              collapses to zero height until the Zego session is live. */}
-          <div ref={prebuiltHostRef} className={`zego-call-host ${prebuiltLive ? "live" : ""}`} aria-label="Ekran apèl Zego a" />
-
-          {/* Connected: live call controls, phone-dialer style (express
-              fallback only — the Zego screen brings its own chrome) */}
-          {st === "connected" && audio && (
-            <div className="call-dock">
-              <span className="call-timer">{dur}</span>
-              <div className="call-dock-btns">
-                <div className="call-btn-wrap">
-                  <button
-                    className={`call-btn ${micOn ? "" : "off"}`}
-                    onClick={toggleMic}
-                    aria-label={micOn ? "Fèmi mikro" : "Louvri mikro"}
-                  >
-                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.49 6-3.31 6-6.72h-1.7z" />
-                    </svg>
-                  </button>
-                  <span className="call-btn-label">{micOn ? "Fèmi mikro" : "Louvri mikro"}</span>
-                </div>
-                {audioBlocked && (
-                  <div className="call-btn-wrap">
-                    <button className="call-btn listen" onClick={enableRemoteAudio} aria-label="Koute apèl la">
-                      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
-                      </svg>
-                    </button>
-                    <span className="call-btn-label">Koute apèl la</span>
-                  </div>
-                )}
-                <div className="call-btn-wrap">
-                  <button className="call-btn end" onClick={hangUp} disabled={busy} aria-label="Finis apèl la">
-                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.7l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.09-.7-.28-.79-.73-1.68-1.36-2.66-1.85-.33-.16-.56-.51-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z" />
-                    </svg>
-                  </button>
-                  <span className="call-btn-label">Finis apèl la</span>
-                </div>
-              </div>
-            </div>
+          {/* Connected: the full-screen call page owns the live experience. */}
+          {st === "connected" && (
+            <button className="btn btn-primary" onClick={() => router.push("/app/assist/call")}>
+              Retounen nan apèl la
+            </button>
           )}
 
-          {/* Connected but audio still starting / failed: minimal affordances —
-              and the call can ALWAYS be ended, whatever the audio state. */}
-          {st === "connected" && !audio && !prebuiltLive && !micDenied && !micUnavailable && (
-            <div className="call-alert">
-              {busy && <p aria-busy="true">N ap konekte odyo a…</p>}
-              {!busy && audioFailed && (
-                <button className="btn btn-primary" onClick={retryAudio} disabled={busy}>
-                  Rekonekte odyo a
-                </button>
-              )}
-              <div className="call-btn-wrap">
-                <button className="call-btn end" onClick={hangUp} disabled={busy} aria-label="Finis apèl la">
-                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.7l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.09-.7-.28-.79-.73-1.68-1.36-2.66-1.85-.33-.16-.56-.51-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z" />
-                  </svg>
-                </button>
-                <span className="call-btn-label">Finis apèl la</span>
-              </div>
-            </div>
-          )}
-
-          {/* Mic permission denied — the smallest legal recovery path.
-              Gated to the connected state: failure banners never bleed into
-              the queue states of the NEXT call. */}
-          {st === "connected" && micDenied && (
+          {/* Mic permission denied while queued — the smallest legal recovery
+              path, shown BEFORE the call screen. */}
+          {(st === "waiting" || st === "connecting") && micDenied && (
             <div className="call-alert" role="alert">
               <p>
                 Mikro pa otorize — apèl la bezwen mikro ou pou w ka pale ak ajan an.
                 Ouvri paramèt navigatè a (ikon kaden/anfòm nan ba adrès la), pèmèt
                 mikro pou medika, apre sa klike anba a.
               </p>
-              <button className="btn btn-primary" onClick={retryAudio} disabled={busy}>Eseye ankò</button>
-              <div className="call-btn-wrap">
-                <button className="call-btn end" onClick={hangUp} disabled={busy} aria-label="Finis apèl la">
-                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.7l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.09-.7-.28-.79-.73-1.68-1.36-2.66-1.85-.33-.16-.56-.51-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z" />
-                  </svg>
-                </button>
-                <span className="call-btn-label">Finis apèl la</span>
-              </div>
+              <button className="btn btn-primary" onClick={() => void ensureMicAccess()} disabled={busy}>Eseye ankò</button>
             </div>
           )}
-          {st === "connected" && micUnavailable && (
+          {(st === "waiting" || st === "connecting") && micUnavailable && (
             <div className="call-alert" role="alert">
               <p>{micUnavailable}</p>
-              <button className="btn btn-primary" onClick={retryAudio} disabled={busy}>Eseye ankò</button>
-              <div className="call-btn-wrap">
-                <button className="call-btn end" onClick={hangUp} disabled={busy} aria-label="Finis apèl la">
-                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.7l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.09-.7-.28-.79-.73-1.68-1.36-2.66-1.85-.33-.16-.56-.51-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z" />
-                  </svg>
-                </button>
-                <span className="call-btn-label">Finis apèl la</span>
-              </div>
+              <button className="btn btn-primary" onClick={() => void ensureMicAccess()} disabled={busy}>Eseye ankò</button>
             </div>
           )}
 

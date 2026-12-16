@@ -49,8 +49,7 @@ import { specialtyLabel, urgencyLabel } from "@/lib/labels";
 import { Avatar, Spinner } from "@/components/ui/primitives";
 import { VerifiedBadge } from "@/components/ui/VerifiedBadge";
 import { SpecialtySelect, type SpecialtyOption } from "@/components/ui/SpecialtySelect";
-import { AssistAudioSession } from "@/lib/call/assist-audio";
-import { AssistPrebuiltSession } from "@/lib/call/assist-prebuilt";
+import { ZegoCallSession } from "@/lib/call/zego-session";
 
 const STAGES = [
   ["form", "Fòm pasyan an"],
@@ -115,13 +114,13 @@ export default function AgentSessionPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [audio, setAudio] = useState(false);
-  const [prebuiltLive, setPrebuiltLive] = useState(false);
   /** ONE CLICK, STRAIGHT TO THE CALL: true while the auto-join is in flight —
    *  the panel shows progress (NO button) instead of the old "start call"
    *  press. False once settled; the retry button appears only on failure. */
   const [autoJoinPending, setAutoJoinPending] = useState(false);
   const [micOn, setMicOn] = useState(true);
   const [seconds, setSeconds] = useState(0);
+  const [callStatus, setCallStatus] = useState<string>("");
   /** Member-parity review phase (issue #31): a deliberate confirmation
    *  before the payment request leaves for the member's device. Reset
    *  whenever the doctor selection changes. */
@@ -141,11 +140,8 @@ export default function AgentSessionPage() {
   const [handoffReason, setHandoffReason] = useState("");
   const [handoffTarget, setHandoffTarget] = useState("");
   const [agentsList, setAgentsList] = useState<{ agentId: string; name: string; username: string }[]>([]);
-  const audioRef = useRef<AssistAudioSession | null>(null);
-  const prebuiltRef = useRef<AssistPrebuiltSession | null>(null);
-  const prebuiltLiveRef = useRef(false);
-  const prebuiltHostRef = useRef<HTMLDivElement | null>(null);
-  const remoteRef = useRef<HTMLAudioElement | null>(null);
+  const callRef = useRef<ZegoCallSession | null>(null);
+  const remoteAudioHostRef = useRef<HTMLDivElement | null>(null);
   const intakeHydratedFor = useRef<string | null>(null);
   // ONE CLICK, STRAIGHT TO THE CALL: the audio joins itself when the session
   // turns ACTIVE (Accept on the dashboard lands here mid-join). The manual
@@ -172,6 +168,13 @@ export default function AgentSessionPage() {
   }, [token, sessionId]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  // Unmount ALWAYS releases the engine — audio resources are never leaked
+  // mid-navigation (leaving the workspace mid-call tears the room down).
+  useEffect(() => () => {
+    callRef.current?.disconnect();
+    callRef.current = null;
+  }, []);
   useEffect(() => {
     if (!token) return;
     void agentSpecialties(token).then(setPrices).catch(() => {});
@@ -209,7 +212,7 @@ export default function AgentSessionPage() {
     const st = detail?.session;
     if (!st || st.sessionId !== sessionId || !token) return;
     if (st.status !== "active" || st.callEndedAt) return;
-    if (audio || prebuiltRef.current || audioRef.current) return;
+    if (audio || callRef.current) return;
     if (busy) return;
     if (autoCallFor.current === st.sessionId) return;
     autoCallFor.current = st.sessionId;
@@ -223,12 +226,8 @@ export default function AgentSessionPage() {
   // refresh above), so this is pure client cleanup, never a second call/end.
   useEffect(() => {
     if (detail?.session.status === "active" || !audio) return;
-    prebuiltRef.current?.destroy();
-    prebuiltRef.current = null;
-    prebuiltLiveRef.current = false;
-    setPrebuiltLive(false);
-    audioRef.current?.disconnect();
-    audioRef.current = null;
+    callRef.current?.disconnect();
+    callRef.current = null;
     setAudio(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail?.session.status]);
@@ -334,47 +333,73 @@ export default function AgentSessionPage() {
     try {
       const t = await agentCallStart(token, sessionId);
       setSeconds(0);
-      if (t.kitToken) {
-        // The ACTUAL Zego call screen (UIKit Prebuilt) — the same experience
-        // as the patient side: Zego's own participant tiles, mic/speaker
-        // chrome, timer, hang-up. Zego's hang-up ends the SERVER-side call
-        // too (never a silent leave).
-        const host = prebuiltHostRef.current;
-        if (!host) throw new Error("containè apèl la pa la");
-        const session = new AssistPrebuiltSession();
-        prebuiltRef.current = session;
-        await session.join({ container: host, roomName: t.roomName, kitToken: t.kitToken, onLeaveRoom: () => void endCall() });
-        prebuiltLiveRef.current = true;
-        setPrebuiltLive(true);
-        setAudio(true);
-        return;
-      }
-      // Deploy-skew fallback: the minimal express-engine room bridge.
-      const s = new AssistAudioSession({ appId: t.appId, token: t.token, roomName: t.roomName, userId: user?.id ?? "agent" });
-      s.attachRemote(remoteRef.current);
-      await s.connect();
-      audioRef.current = s;
-      setAudio(true);
+      // THE SAME PROVEN ENGINE AS THE PATIENT SIDE (owner request): the
+      // express-engine ZegoCallSession the doctor↔patient consultations
+      // ride — the UIKit-Prebuilt kitToken experiment is retired. The panel
+      // stays EMBEDDED in the workspace (never full screen for the agent).
+      const session = new ZegoCallSession();
+      callRef.current = session;
+      setCallStatus("N ap konekte apèl la…");
+      await session.connect(
+        t,
+        { id: user?.id ?? t.participantIdentity, name: user?.name ?? t.participantIdentity },
+        "voice",
+        {
+          onRemoteStream: (stream) => {
+            attachAudioToHost(remoteAudioHostRef.current, stream);
+            if (stream) {
+              session.noteConnected();
+              setAudio(true);
+              setCallStatus("Apèl la ap pase");
+            }
+          },
+          onReconnecting: () => setCallStatus("Rezo a entèwopti — n ap rekonekte…"),
+          onReconnected: () => setCallStatus("Koneksyon an retabli."),
+          onUnexpectedDisconnect: () => setCallStatus("Koneksyon an koupe."),
+          onConnectFailed: (kind) => {
+            setCallStatus("");
+            setError(
+              kind === "permission"
+                ? "Mikro a pa otorize — oktroye pèmisyon an nan navigatè a, apre sa eseye ankò."
+                : "Odyo a pa konekte — pasyan an ap resevwa yon notifikasyon.",
+            );
+          },
+          onPartnerJoined: () => setCallStatus("Pasyan an konekte"),
+          onPartnerLeft: () => setCallStatus("Pasyan an kite apèl la"),
+          onTokenWillExpire: async () => {
+            try {
+              const fresh = await agentCallStart(token!, sessionId!);
+              return fresh.provider === "zego" ? fresh.token : undefined;
+            } catch { return undefined; }
+          },
+        },
+      );
     } catch (err) {
-      prebuiltRef.current?.destroy();
-      prebuiltRef.current = null;
-      prebuiltLiveRef.current = false;
-      setPrebuiltLive(false);
-      audioRef.current?.disconnect();
-      audioRef.current = null;
+      callRef.current?.disconnect();
+      callRef.current = null;
       setAudio(false);
       setError(err instanceof ApiError ? err.message : "Odyo a pa konekte — pasyan an ap resevwa yon notifikasyon.");
     } finally { setAutoJoinPending(false); setBusy(false); }
   };
 
+  /** Attach the remote MediaStream as a PLAYING <audio> element — the same
+   *  treatment the consultation call page gives its video hosts, audio-only. */
+  const attachAudioToHost = (host: HTMLElement | null, stream: MediaStream | null) => {
+    if (!host) return;
+    host.innerHTML = "";
+    if (!stream) return;
+    const el = document.createElement("audio");
+    el.autoplay = true;
+    el.srcObject = stream;
+    el.style.display = "none";
+    host.appendChild(el);
+  };
+
   const endCall = async (failureReason = "") => {
-    prebuiltRef.current?.destroy();
-    prebuiltRef.current = null;
-    prebuiltLiveRef.current = false;
-    setPrebuiltLive(false);
-    audioRef.current?.disconnect();
-    audioRef.current = null;
+    callRef.current?.disconnect();
+    callRef.current = null;
     setAudio(false);
+    setCallStatus("");
     if (token && sessionId) await act(() => agentCallEnd(token, sessionId, failureReason));
   };
 
@@ -536,11 +561,12 @@ export default function AgentSessionPage() {
 
       {!sessionDead && (
       <div className="workspace-grid">
-        {/* Zone A: call panel */}
+        {/* Zone A: call panel — EMBEDDED (never full screen for the agent),
+            riding the SAME express-engine session as the patient's call. */}
         <section className="panel" aria-labelledby="callp">
           <div className="panel-head"><h2 id="callp">Apèl</h2>{audio && <span className="call-timer">{dur}</span>}</div>
-          <audio ref={remoteRef} className="hidden-audio" />
-          <div ref={prebuiltHostRef} className={`zego-call-host ${prebuiltLive ? "live" : ""}`} aria-label="Ekran apèl Zego a" />
+          {/* The remote voice renders here as a hidden <audio> host. */}
+          <div ref={remoteAudioHostRef} aria-hidden />
           <div className="stack">
             {/* ONE CLICK, STRAIGHT TO THE CALL: while the auto-join is in
                 flight (or about to fire this frame) the panel shows PROGRESS —
@@ -555,9 +581,10 @@ export default function AgentSessionPage() {
                 </button>
               )
             )}
+            {callStatus && <p className="muted" role="status">{callStatus}</p>}
             {audio && (
               <div className="btn-row">
-                <button className="btn" onClick={() => setMicOn(audioRef.current?.toggleMic() ?? micOn)}>
+                <button className="btn" onClick={() => void callRef.current?.toggleMic(!micOn).then(() => setMicOn(!micOn))}>
                   {micOn ? "Fèmi mikro" : "Louvri mikro"}
                 </button>
                 <button className="btn btn-danger" onClick={() => endCall()} disabled={busy}>Finis apèl</button>

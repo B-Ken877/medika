@@ -851,10 +851,9 @@ export function linkAssistConsultation(token: string, sessionId: string, consult
 }
 
 export function getAssistCallToken(token: string, sessionId: string) {
-  // kitToken: ZegoUIKitPrebuilt token — when present the assist page renders
-  // ZEGO's actual call UI; absent (deploy skew) it falls back to the express
-  // bridge (`token`).
-  return apiFetch<CallTokenResponse & { audioOnly?: boolean; kitToken?: string }>(
+  // Same response shape as POST /api/call/token (the consultation call the
+  // assist call page rides) — the UIKit kitToken experiment is retired.
+  return apiFetch<CallTokenResponse & { audioOnly?: boolean }>(
     `/api/assist/sessions/${encodeURIComponent(sessionId)}/call-token`, { token },
   );
 }
@@ -924,7 +923,7 @@ export function agentSessionNote(token: string, sessionId: string, content: stri
 }
 
 export function agentCallStart(token: string, sessionId: string) {
-  return apiFetch<CallTokenResponse & { attemptId?: string; audioOnly?: boolean; kitToken?: string }>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/call/start`, { method: "POST", token });
+  return apiFetch<CallTokenResponse & { attemptId?: string; audioOnly?: boolean }>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/call/start`, { method: "POST", token });
 }
 
 export function agentCallEnd(token: string, sessionId: string, failureReason = "") {
