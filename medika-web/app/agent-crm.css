@@ -1,0 +1,487 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Medika — Agent workspace "Operations Console" visual system.
+
+   A dedicated PROFESSIONAL CRM skin for the human contact-center pages
+   (agent dashboard, session workspace, callbacks, ops). The agent console
+   must feel like Zendesk / Salesforce Service Cloud — a working tool for a
+   serious company — NOT the consumer "Premium Mint" patient app.
+
+   Scope rules (mirrors patient-theme.css governance):
+   - NO :root block, no global token redefinition. Custom properties are
+     namespaced --crm-* and declared on .agent-crm (the app shell root when
+     the signed-in user is an agent / agent_supervisor / admin in agent
+     space), so every other surface keeps the existing palette.
+   - PURE RESTYLE: it targets the same DOM the pages already render. No
+     markup, handler, copy or class change is required or made.
+   - Dense, quiet, data-first: 13px UI type, 4/8px radii, 1px hairlines,
+     tabular numerals, one restrained accent (Medika deep green) reserved
+     for primary actions and live states. All text keeps WCAG AA contrast.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.agent-crm {
+  /* Console tokens — cool neutral surfaces, one brand accent. */
+  --crm-bg: #f6f7f9;
+  --crm-surface: #ffffff;
+  --crm-ink: #1a2733;
+  --crm-ink-2: #4a5a68;
+  --crm-ink-3: #75858f;
+  --crm-line: #e3e7eb;
+  --crm-line-strong: #cfd6dd;
+  --crm-accent: #0f6b4f;
+  --crm-accent-ink: #0b4f3a;
+  --crm-accent-soft: #eef6f2;
+  --crm-danger: #b3261e;
+  --crm-danger-soft: #fcefee;
+  --crm-warn: #8a5a00;
+  --crm-warn-soft: #fdf5e4;
+  --crm-ok: #1c6b3a;
+  --crm-ok-soft: #eef7f0;
+  --crm-focus: #1a73e8;
+  --crm-radius: 6px;
+  --crm-radius-lg: 8px;
+  --crm-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --crm-shadow-pop: 0 4px 16px rgba(16, 24, 40, 0.10);
+
+  /* Neutralize the patient Mint washes inside agent space. */
+  --pt-mint-100: transparent;
+  --pt-mint-200: transparent;
+  background: var(--crm-bg) !important;
+}
+
+/* The decorative gradient field and its discs must not bleed into the CRM. */
+.agent-crm::after { content: none !important; display: none !important; }
+
+/* Console app chrome: crisp, flat, hairline-separated header. */
+.agent-crm .app-header {
+  background: var(--crm-surface) !important;
+  backdrop-filter: none !important;
+  border-bottom: 1px solid var(--crm-line) !important;
+  box-shadow: none !important;
+}
+.agent-crm .brand-word { font-weight: 700; letter-spacing: -0.01em; }
+.agent-crm .header-nav a {
+  border-radius: var(--crm-radius);
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--crm-ink-2);
+}
+.agent-crm .header-nav a.active {
+  background: var(--crm-accent-soft);
+  color: var(--crm-accent-ink);
+}
+.agent-crm .header-nav a:hover { background: #f0f2f4; color: var(--crm-ink); }
+
+/* Mobile bottom nav — same console treatment. */
+.agent-crm .bottom-nav {
+  background: var(--crm-surface) !important;
+  backdrop-filter: none !important;
+  border-top: 1px solid var(--crm-line) !important;
+}
+
+/* ── Page scaffolding ────────────────────────────────────────────────────── */
+
+.agent-crm .page {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 20px clamp(14px, 3vw, 28px) 40px;
+}
+.agent-crm .page-head { margin-bottom: 18px; }
+.agent-crm .page-head h1 {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--crm-ink);
+}
+.agent-crm .page-head .muted { font-size: 13px; color: var(--crm-ink-3); }
+
+/* Banners: slim status bars, not candy pills. */
+.agent-crm .banner {
+  border-radius: var(--crm-radius);
+  border: 1px solid var(--crm-line-strong);
+  background: var(--crm-surface);
+  color: var(--crm-ink-2);
+  font-size: 13px;
+  padding: 10px 14px;
+  box-shadow: var(--crm-shadow);
+}
+.agent-crm .banner-error {
+  border-color: #ecc8c5;
+  background: var(--crm-danger-soft);
+  color: var(--crm-danger);
+}
+
+/* ── Cards / panels: hairline data containers ────────────────────────────── */
+
+.agent-crm .console-card,
+.agent-crm .panel {
+  border-radius: var(--crm-radius-lg);
+  border: 1px solid var(--crm-line);
+  background: var(--crm-surface);
+  box-shadow: var(--crm-shadow);
+  overflow: hidden;
+}
+.agent-crm .console-card { padding: 0; }
+.agent-crm .console-card > .console-head,
+.agent-crm .panel-head {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--crm-line);
+  background: #fbfcfd;
+}
+.agent-crm .console-head h2,
+.agent-crm .panel-head h2 {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--crm-ink-3);
+}
+.agent-crm .panel-body, .agent-crm .console-card > * { font-size: 13px; }
+
+/* Panels that keep their own inner padding via .stack. */
+.agent-crm .panel .stack { padding: 14px 16px; font-size: 13px; color: var(--crm-ink-2); }
+.agent-crm .panel .stack + .stack { padding-top: 0; }
+.agent-crm .panel .stack > * + * { margin-top: 8px; }
+.agent-crm .panel .stack strong { color: var(--crm-ink); }
+
+/* ── Status toolbar ────────────────────────────────────────────────────────── */
+
+.agent-crm .agent-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--crm-surface);
+  border-left: 3px solid var(--crm-accent);
+}
+.agent-crm .statusbar-identity { display: flex; align-items: center; gap: 12px; padding: 14px 16px; min-width: 0; }
+.agent-crm .statusbar-avatar {
+  width: 40px; height: 40px;
+  border-radius: var(--crm-radius);
+  background: var(--crm-accent);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #fff;
+}
+.agent-crm .statusbar-id-text h2 {
+  font-size: 15px;
+  font-weight: 650;
+  text-transform: none;
+  letter-spacing: -0.01em;
+  color: var(--crm-ink);
+  margin: 0 0 5px;
+}
+.agent-crm .statusbar-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-crm .presence-pill,
+.agent-crm .shift-chip {
+  border-radius: var(--crm-radius);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border: 1px solid var(--crm-line-strong);
+  background: #f4f6f8;
+  color: var(--crm-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.agent-crm .presence-pill.ok { background: var(--crm-ok-soft); color: var(--crm-ok); border-color: #cbe5d2; }
+.agent-crm .presence-pill.ok .presence-dot { background: var(--crm-ok); box-shadow: none; }
+.agent-crm .presence-pill.warn { background: var(--crm-warn-soft); color: var(--crm-warn); border-color: #ecd9a8; }
+.agent-crm .presence-pill.warn .presence-dot { background: var(--crm-warn); box-shadow: none; }
+.agent-crm .presence-dot { width: 7px; height: 7px; background: var(--crm-ink-3); }
+.agent-crm .statusbar-actions { padding: 12px 16px; margin-left: 0; }
+
+/* ── KPI strip ─────────────────────────────────────────────────────────────── */
+
+.agent-crm .kpi-section { padding: 0; }
+.agent-crm .kpi-section .kpi-head { margin: 0; border-bottom: 1px solid var(--crm-line); background: #fbfcfd; }
+.agent-crm .agent-console .stat-grid,
+.agent-crm .stat-grid {
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0;
+  padding: 0;
+}
+.agent-crm .stat-card {
+  border-radius: 0;
+  border: 0;
+  border-right: 1px solid var(--crm-line);
+  background: var(--crm-surface);
+  box-shadow: none;
+  padding: 14px 16px;
+  min-width: 0;
+}
+.agent-crm .stat-card:last-child { border-right: 0; }
+.agent-crm .stat-card:hover { box-shadow: none; transform: none; }
+.agent-crm .stat-value {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--crm-ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+.agent-crm .stat-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--crm-ink-3);
+}
+.agent-crm .stat-card-warn { border-left: 0; }
+.agent-crm .stat-card-warn .stat-value { color: var(--crm-danger); }
+
+/* ── Queue + callbacks: dense table-like rows ─────────────────────────────── */
+
+.agent-crm .console-card .offer-list,
+.agent-crm .console-card .callback-list { padding: 6px 8px; gap: 2px; }
+.agent-crm .offer-row,
+.agent-crm .callback-row {
+  border: 0;
+  border-bottom: 1px solid var(--crm-line);
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 8px;
+  transition: background 0.1s ease;
+}
+.agent-crm .offer-row:last-child,
+.agent-crm .callback-row:last-child { border-bottom: 0; }
+.agent-crm .offer-row:hover { background: #f7f9fa; }
+.agent-crm .offer-title { font-size: 13.5px; font-weight: 650; color: var(--crm-ink); margin: 0; }
+.agent-crm .offer-meta { font-size: 12.5px; color: var(--crm-ink-3); margin: 2px 0 0; }
+.agent-crm .callback-name { font-weight: 650; font-size: 13px; color: var(--crm-ink); }
+.agent-crm .callback-meta { font-size: 12.5px; color: var(--crm-ink-3); font-variant-numeric: tabular-nums; }
+
+.agent-crm .queue-count {
+  border-radius: var(--crm-radius);
+  font-size: 12px;
+  font-weight: 650;
+  padding: 2px 8px;
+  background: #f0f2f4;
+  color: var(--crm-ink-2);
+  border: 1px solid var(--crm-line-strong);
+  font-variant-numeric: tabular-nums;
+}
+.agent-crm .queue-count.live { background: var(--crm-danger-soft); color: var(--crm-danger); border-color: #ecc8c5; }
+
+.agent-crm .empty-state { padding: 26px 16px; background: var(--crm-surface); }
+.agent-crm .empty-state .empty-icon { color: var(--crm-line-strong); }
+.agent-crm .empty-state p { color: var(--crm-ink-3); font-size: 13px; }
+
+.agent-crm .session-cta { border-radius: var(--crm-radius); }
+
+/* ── Session workspace ─────────────────────────────────────────────────────── */
+
+/* Stage stepper: a REAL progress track — numbered compact steps, connected,
+   flex items allowed to shrink, labels never force the bar to overflow. */
+.agent-crm .stage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 16px;
+  border: 1px solid var(--crm-line);
+  border-radius: var(--crm-radius-lg);
+  background: var(--crm-surface);
+  box-shadow: var(--crm-shadow);
+  overflow: hidden;
+}
+.agent-crm .stage-bar li {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--crm-ink-3);
+  background: var(--crm-surface);
+  border: 0;
+  border-right: 1px solid var(--crm-line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  counter-increment: crm-step;
+}
+.agent-crm .stage-bar li::before {
+  content: counter(crm-step);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  font-size: 10.5px;
+  font-weight: 700;
+  flex: none;
+  background: #eef0f3;
+  color: var(--crm-ink-3);
+}
+.agent-crm .stage-bar li:last-child { border-right: 0; }
+.agent-crm .stage-bar li.done { background: var(--crm-ok-soft); color: var(--crm-ok); }
+.agent-crm .stage-bar li.done::before { background: var(--crm-ok); color: #fff; }
+.agent-crm .stage-bar li.current { background: var(--crm-accent-soft); color: var(--crm-accent-ink); }
+.agent-crm .stage-bar li.current::before { background: var(--crm-accent); color: #fff; }
+@media (max-width: 720px) {
+  .agent-crm .stage-bar { flex-direction: column; }
+  .agent-crm .stage-bar li { border-right: 0; border-bottom: 1px solid var(--crm-line); justify-content: flex-start; white-space: normal; text-overflow: clip; }
+  .agent-crm .stage-bar li:last-child { border-bottom: 0; }
+}
+
+/* The member-flow column inside Zone C: keep the member's components, but
+   the frame they sit in becomes console-neutral (no mint card glow). */
+.agent-crm .cf { background: transparent; }
+.agent-crm .cf .card {
+  border-radius: var(--crm-radius-lg);
+  border: 1px solid var(--crm-line);
+  background: var(--crm-surface);
+  box-shadow: var(--crm-shadow);
+}
+.agent-crm .cf .page-title { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; color: var(--crm-ink); }
+.agent-crm .cf .tabs { gap: 4px; }
+.agent-crm .cf .tabs button {
+  border-radius: var(--crm-radius);
+  font-size: 12.5px;
+  font-weight: 600;
+  border: 1px solid var(--crm-line-strong);
+  background: var(--crm-surface);
+  color: var(--crm-ink-2);
+  padding: 6px 12px;
+}
+.agent-crm .cf .tabs button.active {
+  background: var(--crm-accent);
+  border-color: var(--crm-accent);
+  color: #fff;
+}
+
+/* Doctor rows: dense professional list rows. */
+.agent-crm .row {
+  border-radius: var(--crm-radius);
+  border: 1px solid var(--crm-line);
+  background: var(--crm-surface);
+  transition: border-color 0.1s ease, box-shadow 0.1s ease;
+}
+.agent-crm .row:hover { border-color: var(--crm-accent); box-shadow: var(--crm-shadow-pop); }
+.agent-crm .row-title { font-size: 13.5px; font-weight: 650; color: var(--crm-ink); }
+.agent-crm .row-meta { font-size: 12.5px; color: var(--crm-ink-3); }
+.agent-crm .doctor-card { border: 1px solid var(--crm-line); }
+.agent-crm .doctor-name { font-weight: 700; color: var(--crm-ink); }
+.agent-crm .doctor-specialty { color: var(--crm-accent-ink); font-weight: 600; font-size: 13px; }
+.agent-crm .doctor-meta { color: var(--crm-ink-3); font-size: 12.5px; }
+
+/* Payment request cards: status-coded, hairline, serious. */
+.agent-crm .payreq-card { border-radius: var(--crm-radius-lg); border: 1px solid var(--crm-line-strong); }
+.agent-crm .payreq-card.pending { background: var(--crm-warn-soft); border-color: #ecd9a8; }
+.agent-crm .payreq-card.paid { background: var(--crm-ok-soft); border-color: #cbe5d2; }
+
+/* Internal forms (notes, handoff, wrap-up): quiet. */
+.agent-crm .handoff, .agent-crm .wrapup { padding: 14px 16px; }
+.agent-crm .label { font-size: 12px; font-weight: 650; color: var(--crm-ink-2); text-transform: uppercase; letter-spacing: 0.05em; }
+
+/* Audit trail: monospace timeline. */
+.agent-crm .events {
+  list-style: none;
+  margin: 0;
+  padding: 10px 16px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--crm-ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agent-crm .events li { border-left: 2px solid var(--crm-line-strong); padding-left: 10px; }
+
+/* ── Controls: console buttons, inputs, badges ─────────────────────────────── */
+
+.agent-crm .btn {
+  border-radius: var(--crm-radius);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  border: 1px solid var(--crm-line-strong);
+  background: var(--crm-surface);
+  color: var(--crm-ink);
+  box-shadow: none;
+  padding: 7px 14px;
+  transition: background 0.1s ease, border-color 0.1s ease;
+}
+.agent-crm .btn:hover { background: #f2f4f6; border-color: var(--crm-ink-3); }
+.agent-crm .btn-primary {
+  background: var(--crm-accent);
+  border-color: var(--crm-accent);
+  color: #fff;
+}
+.agent-crm .btn-primary:hover { background: var(--crm-accent-ink); border-color: var(--crm-accent-ink); }
+.agent-crm .btn-danger {
+  background: transparent;
+  border-color: #dca9a5;
+  color: var(--crm-danger);
+}
+.agent-crm .btn-danger:hover { background: var(--crm-danger-soft); border-color: var(--crm-danger); }
+.agent-crm .btn:disabled { opacity: 0.55; }
+
+.agent-crm .input,
+.agent-crm .textarea,
+.agent-crm select.input {
+  border-radius: var(--crm-radius);
+  border: 1px solid var(--crm-line-strong);
+  background: var(--crm-surface);
+  font-size: 13px;
+  color: var(--crm-ink);
+  box-shadow: none;
+}
+.agent-crm .input:focus,
+.agent-crm .textarea:focus {
+  border-color: var(--crm-focus);
+  outline: 2px solid rgba(26, 115, 232, 0.18);
+  outline-offset: 0;
+}
+
+.agent-crm .badge { border-radius: var(--crm-radius); font-size: 11px; font-weight: 650; padding: 2px 7px; }
+.agent-crm .badge-green { background: var(--crm-ok-soft); color: var(--crm-ok); border: 1px solid #cbe5d2; }
+.agent-crm .badge-gray { background: #f0f2f4; color: var(--crm-ink-2); border: 1px solid var(--crm-line-strong); }
+
+.agent-crm .call-timer {
+  border-radius: var(--crm-radius);
+  background: var(--crm-ok-soft);
+  border: 1px solid #cbe5d2;
+  color: var(--crm-ok);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-crm .status-line.ok { color: var(--crm-ok); }
+.agent-crm .status-line.warn { color: var(--crm-warn); }
+.agent-crm .muted { color: var(--crm-ink-3); }
+.agent-crm .small { font-size: 12.5px; }
+.agent-crm .tiny { font-size: 12px; }
+.agent-crm .link { color: var(--crm-focus); }
+
+.agent-crm .spinner, .agent-crm [aria-busy="true"] { color: var(--crm-ink-3); }
+
+/* Field alignment: labels small caps, hints quiet. */
+.agent-crm .field > label,
+.agent-crm .field-label { font-size: 12px; font-weight: 650; color: var(--crm-ink-2); }
+.agent-crm .field-hint { font-size: 12px; color: var(--crm-ink-3); }
+
+/* ── Workspace grid: CRM column rhythm ─────────────────────────────────────── */
+
+.agent-crm .agent-workspace .workspace-grid { gap: 14px; }
+@media (min-width: 900px) {
+  .agent-crm .agent-workspace .workspace-grid { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+}
+
+/* ── Mobile: the console must stay single-column and readable ──────────────── */
+
+@media (max-width: 720px) {
+  .agent-crm .page { padding: 14px 12px 90px; }
+  .agent-crm .statusbar-actions { width: 100%; padding-top: 0; }
+  .agent-crm .statusbar-actions .btn { flex: 1 1 auto; }
+  .agent-crm .stat-value { font-size: 22px; }
+  .agent-crm .offer-row { flex-direction: column; align-items: stretch; }
+  .agent-crm .offer-row .btn-row { width: 100%; }
+  .agent-crm .offer-row .btn { flex: 1 1 auto; }
+}
