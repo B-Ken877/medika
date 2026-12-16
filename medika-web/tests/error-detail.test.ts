@@ -33,7 +33,7 @@ describe("apiFetch carries the backend's user-safe reason on ApiError.detail", (
     vi.unstubAllGlobals();
   });
 
-  it("409 doctor-busy: detail is the specific message, generic message stays intact", async () => {
+  it("409 doctor-busy: the backend's specific message IS the message shown", async () => {
     (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
       jsonResponse(
         { error: "Doktè sa a okipe deja yon konsiltasyon. Chwazi yon lòt doktè oswa eseye pi ta." },
@@ -43,7 +43,8 @@ describe("apiFetch carries the backend's user-safe reason on ApiError.detail", (
     const err = (await apiFetch("/api/consultations", { method: "POST", body: {}, token: "t" }).catch((e) => e)) as InstanceType<typeof ApiError>;
     expect(err).toBeInstanceOf(ApiError);
     expect(err.status).toBe(409);
-    expect(err.message).toBe("Gen yon konfli — enfòmasyon sa a egziste deja.");
+    // Backend message wins over the generic conflict text (wrap-up guard fix):
+    expect(err.message).toContain("okipe deja");
     expect(err.detail).toContain("okipe deja");
   });
 

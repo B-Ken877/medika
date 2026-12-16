@@ -181,6 +181,13 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
       body && typeof body === "object" && "error" in body
         ? String(body.error)
         : undefined;
+    // The backend writes user-safe Creole messages (e.g. the wrap-up guard on
+    // "Fini vakt": "Gen yon sesyon aktif — fini oswa transfere l anvan ou fini
+    // vakt la."). Showing the generic status text over them hid the ACTUAL
+    // reason ("finish the wrap-up first") behind a scary "conflict" label.
+    // Prefer the backend's own words; fall back to the status mapping only
+    // when the body carries no message.
+    const message = backendError && backendError.trim() ? backendError : messageForStatus(response.status);
     // Issue #60: one-active-consultation conflicts carry a link back to the
     // existing consultation (existing_id) — surfaced on ApiError.existingId.
     const existingId =
@@ -190,7 +197,7 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     throw new ApiError(
       codeForStatus(response.status),
       response.status,
-      messageForStatus(response.status),
+      message,
       backendError,
       existingId,
     );
