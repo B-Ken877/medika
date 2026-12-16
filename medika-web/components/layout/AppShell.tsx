@@ -200,7 +200,7 @@ function AppShellInner({ children }: { children: ReactNode }) {
   };
 
   return (
-    <div className={`app-shell${user.role === "patient" ? " patient-shell" : ""}${isConsultationChat ? " chat-mode" : ""}${pagesWallpaper ? " pages-wallpaper" : ""}`}>
+    <div className={`app-shell${user.role === "patient" ? " patient-shell" : ""}${["agent", "agent_supervisor", "admin"].includes(user.role) ? " agent-crm" : ""}${isConsultationChat ? " chat-mode" : ""}${pagesWallpaper ? " pages-wallpaper" : ""}`}>
       <header className="app-header">
         <Link href="/app" className="brand" aria-label="Medika — Akèy">
           <span className="brand-mark" aria-hidden>
