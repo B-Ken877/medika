@@ -116,6 +116,10 @@ export default function AgentSessionPage() {
   const [busy, setBusy] = useState(false);
   const [audio, setAudio] = useState(false);
   const [prebuiltLive, setPrebuiltLive] = useState(false);
+  /** ONE CLICK, STRAIGHT TO THE CALL: true while the auto-join is in flight —
+   *  the panel shows progress (NO button) instead of the old "start call"
+   *  press. False once settled; the retry button appears only on failure. */
+  const [autoJoinPending, setAutoJoinPending] = useState(false);
   const [micOn, setMicOn] = useState(true);
   const [seconds, setSeconds] = useState(0);
   /** Member-parity review phase (issue #31): a deliberate confirmation
@@ -199,7 +203,8 @@ export default function AgentSessionPage() {
   // itself — no "start call" step. Accepting on the dashboard lands here and
   // the mic prompt + Zego screen appear on their own. ONE attempt per
   // session: a failed auto-join is never retried in a loop — the panel then
-  // shows the manual retry button instead.
+  // shows the manual retry button instead. `busy` is in the deps so a status
+  // flip that lands mid-action still auto-joins once the action settles.
   useEffect(() => {
     const st = detail?.session;
     if (!st || st.sessionId !== sessionId || !token) return;
@@ -210,7 +215,7 @@ export default function AgentSessionPage() {
     autoCallFor.current = st.sessionId;
     void startCall();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail?.session.status, detail?.session.sessionId, detail?.session.callEndedAt, audio, token]);
+  }, [detail?.session.status, detail?.session.sessionId, detail?.session.callEndedAt, audio, busy, token]);
 
   // ONLY LIVE CALLS: if the patient hung up / cancelled while the agent's
   // audio was open, tear the local engine down immediately — the server
@@ -325,7 +330,7 @@ export default function AgentSessionPage() {
 
   const startCall = async () => {
     if (!token || !sessionId) return;
-    setBusy(true); setError(null);
+    setBusy(true); setAutoJoinPending(true); setError(null);
     try {
       const t = await agentCallStart(token, sessionId);
       setSeconds(0);
@@ -359,7 +364,7 @@ export default function AgentSessionPage() {
       audioRef.current = null;
       setAudio(false);
       setError(err instanceof ApiError ? err.message : "Odyo a pa konekte — pasyan an ap resevwa yon notifikasyon.");
-    } finally { setBusy(false); }
+    } finally { setAutoJoinPending(false); setBusy(false); }
   };
 
   const endCall = async (failureReason = "") => {
@@ -537,10 +542,18 @@ export default function AgentSessionPage() {
           <audio ref={remoteRef} className="hidden-audio" />
           <div ref={prebuiltHostRef} className={`zego-call-host ${prebuiltLive ? "live" : ""}`} aria-label="Ekran apèl Zego a" />
           <div className="stack">
-            {!audio && s.status === "active" && (
-              <button className="btn btn-primary" onClick={startCall} disabled={busy}>
-                Kòmanse apèl la (sèlman odyo)
-              </button>
+            {/* ONE CLICK, STRAIGHT TO THE CALL: while the auto-join is in
+                flight (or about to fire this frame) the panel shows PROGRESS —
+                never the old "start call" button. The retry button exists
+                ONLY after an attempt failed; the happy path is zero presses. */}
+            {!audio && s.status === "active" && !s.callEndedAt && (
+              autoJoinPending || autoCallFor.current !== s.sessionId ? (
+                <p className="muted" aria-busy="true">N ap konekte apèl la otomatikman…</p>
+              ) : (
+                <button className="btn btn-primary" onClick={startCall} disabled={busy}>
+                  Rekonekte apèl la
+                </button>
+              )
             )}
             {audio && (
               <div className="btn-row">
@@ -551,7 +564,7 @@ export default function AgentSessionPage() {
               </div>
             )}
             {s.callEndedAt && <p className="muted">Apèl la fini. {s.status === "wrap_up" ? "Ranje dosye a anvan ou vin dispo." : ""}</p>}
-            {!audio && s.callStartedAt && !s.callEndedAt && (
+            {!audio && !autoJoinPending && s.callStartedAt && !s.callEndedAt && (
               <button className="btn btn-danger" onClick={() => endCall("connection_failed")} disabled={busy}>
                 Make koneksyon an echwe
               </button>
