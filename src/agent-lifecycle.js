@@ -65,13 +65,30 @@ async function routeSession(sessionId, { hub = null, actorId = null } = {}) {
   }
 
   // Prefer agents not already offered this session (attempt history), then
-  // least-recently-active presence for fairness.
+  // least-recently-active presence for fairness. An agent who DECLINED must
+  // not be re-offered the same session — before this guard a lone agent's
+  // "Refize" was followed by an instant re-offer of the SAME request to
+  // them, making the request impossible to refuse. (EXPIRED-only agents are
+  // still re-offered: they never answered, and the lazy sweep's self-heal
+  // depends on that re-route.)
   const stats = await ops.assignmentStatsForSession(sessionId);
+  const declinedAgentIds = await ops.declinedAssignmentAgentIds(sessionId);
+  const fresh = candidates.filter((c) => !declinedAgentIds.includes(c.agent_id));
+
+  // Every eligible agent already DECLINED → do NOT loop back to agent #1.
+  // Park the session in WAITING (the sweep re-offers only when a NEW agent
+  // comes online) and let the waiting TTL retire it honestly if nobody ever
+  // does.
+  if (!fresh.length) {
+    if (session.status !== 'waiting') await ops.updateSession(sessionId, { status: 'waiting' });
+    return { routed: false, reason: 'all_agents_refused' };
+  }
+
   const expiresAt = new Date(Date.now() + config.agentOfferWindowSeconds * 1000);
   let assignment;
   try {
     assignment = await ops.createAssignment({
-      id: ID('aoff'), sessionId, agentId: candidates[0].agent_id, expiresAt,
+      id: ID('aoff'), sessionId, agentId: fresh[0].agent_id, expiresAt,
     });
   } catch (err) {
     // Assignment contention (the agent picked up another session/request
@@ -261,6 +278,7 @@ async function expireStaleOffers() {
  */
 async function sweepWaiting({ hub = null } = {}) {
   let rerouted = 0;
+  await retireStaleWaiting({ hub });
   await expireStaleOffers();
   const sessions = await ops.waitingSessions();
   for (const s of sessions) {
@@ -277,6 +295,52 @@ async function sweepWaiting({ hub = null } = {}) {
     if (result.routed) rerouted += 1;
   }
   return rerouted;
+}
+
+/**
+ * Waiting-TTL retirement (ghost-request fix): a session that has sat WAITING
+ * longer than config.assistWaitingTtlSeconds is ended honestly — outcome
+ * 'unresolved', queue entry flipped out of 'waiting', patient notified.
+ * Before this, a request whose patient left (or that every agent refused)
+ * stayed in the queue FOREVER: queueWaiting counted it and the agent poll
+ * kept seeing it, and with no eligible agent left the request could never
+ * be refused nor served. Runs inside the agent's own sweep — no cron needed.
+ */
+async function retireStaleWaiting({ hub = null } = {}) {
+  const ttlMs = config.assistWaitingTtlSeconds * 1000;
+  const cutoff = new Date(Date.now() - ttlMs);
+  const { rows } = await require('./db').query(
+    `SELECT id, patient_id FROM agent_sessions
+      WHERE status = 'waiting' AND created_at < $1
+        AND NOT EXISTS (SELECT 1 FROM agent_assignments a
+                         WHERE a.session_id = agent_sessions.id AND a.status = 'offered')
+      ORDER BY created_at ASC`,
+    [cutoff],
+  );
+  for (const s of rows) {
+    // Conditional UPDATE: a concurrent accept/offer flips the row first and
+    // we simply skip it — never retire a session that just went live.
+    const updated = await require('./db').query(
+      `UPDATE agent_sessions
+          SET status = 'completed', outcome = 'unresolved', ended_at = now(), updated_at = now()
+        WHERE id = $1 AND status = 'waiting' RETURNING *`,
+      [s.id],
+    );
+    if (!updated.rows.length) continue;
+    const entry = await ops.queueEntryFor(s.id);
+    if (entry && entry.status === 'waiting') {
+      await require('./db').query(
+        `UPDATE agent_queue_entries SET status = 'serviced' WHERE id = $1 AND status = 'waiting'`,
+        [entry.id],
+      );
+    }
+    await ops.recordEvent({
+      sessionId: s.id, eventType: 'session_retired_waiting_ttl', actorId: null,
+      metadata: { ttl_seconds: config.assistWaitingTtlSeconds },
+    });
+    if (hub) hub.publishToUser(s.patient_id, { type: 'assist:ended', sessionId: s.id, status: 'completed', outcome: 'unresolved' });
+  }
+  return rows.length;
 }
 
 // ─── Presence + shifts ───────────────────────────────────────────────────────
