@@ -356,6 +356,20 @@ async function assignmentStatsForSession(sessionId) {
   return rows[0];
 }
 
+/** Agents who DECLINED an offer for this session. The routing engine uses it
+ *  to never re-offer the same session to someone who explicitly refused it —
+ *  the "impossible to decline" ghost-request loop with a single online agent.
+ *  EXPIRED offers are deliberately NOT counted: an agent who never answered
+ *  (mid-call, popup missed) gets the request again on the next sweep — that
+ *  re-offer is the lazy self-heal contract (tests/agent-ops.test.js). */
+async function declinedAssignmentAgentIds(sessionId) {
+  const { rows } = await query(
+    `SELECT DISTINCT agent_id FROM agent_assignments WHERE session_id = $1 AND status = 'declined'`,
+    [sessionId],
+  );
+  return rows.map((r) => r.agent_id);
+}
+
 // ─── Callbacks ───────────────────────────────────────────────────────────────
 
 async function openCallbackForPatient(patientId) {
@@ -585,7 +599,7 @@ module.exports = {
   liveSessionForPatient, createSession, sessionById, updateSession, waitingSessions, patientSummaryForAgent,
   requestedDoctorFor,
   enqueue, queueEntryFor, waitingQueueSize, queuePosition,
-  openOfferFor, createAssignment, acceptAssignment, expireAssignment, declineAssignment, expiredOffers, assignmentStatsForSession,
+    openOfferFor, createAssignment, acceptAssignment, expireAssignment, declineAssignment, expiredOffers, assignmentStatsForSession, declinedAssignmentAgentIds,
   openCallbackForPatient, createCallback, callbackById, updateCallback, claimCallback, callbacksForAgent, pendingCallbacks,
   callbackAttempts, recordCallbackAttempt, dueCallbacks,
   createCallAttempt, updateCallAttempt, callAttemptsFor,

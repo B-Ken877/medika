@@ -134,6 +134,11 @@ const config = {
   // A presence row older than this is stale — the agent is NOT routable
   // until the next heartbeat (a disconnected browser never stays routable).
   agentPresenceStaleSeconds: parseInt(env('AGENT_PRESENCE_STALE_SECONDS', '45'), 10),
+  // How long a WAITING request may sit with nobody accepting it. Once past
+  // this age the sweep retires the session (outcome 'unresolved', queue
+  // entry 'serviced') — a request whose patient long left must not haunt
+  // the agent queue forever (ghost-request bug).
+  assistWaitingTtlSeconds: parseInt(env('ASSIST_WAITING_TTL_SECONDS', '1800'), 10),
   // Default scheduled shift length; shifts may run later (an active session
   // is never force-terminated at shift end, brief #5).
   agentShiftHours: parseInt(env('AGENT_SHIFT_HOURS', '6'), 10),
