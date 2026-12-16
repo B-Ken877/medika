@@ -266,9 +266,16 @@ function AssistScreen() {
         return;
       }
       setAudioFailed(true);
-      setError(err instanceof ApiError
-        ? `${err.message}`
-        : "Antre nan chanm apèl la echwe — klike « Rekonekte odyo a ». Si sa kontinye, rafrechi paj la.");
+      // Distinguish the recoverable causes so the member sees the RIGHT next
+      // step instead of one generic failure (issue: "Antre nan chanm apèl la
+      // echwe" for everything).
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else if (err instanceof Error && err.message === "join_timeout") {
+        setError("Koneksyon apèl la twò lontan — tcheke entènèt ou, epi klike « Rekonekte odyo a ».");
+      } else {
+        setError("Antre nan chanm apèl la echwe — klike « Rekonekte odyo a ». Si sa kontinye, rafrechi paj la.");
+      }
     } finally { setBusy(false); }
   };
 
@@ -396,12 +403,12 @@ function AssistScreen() {
             <p className="call-sub">Pozisyon ou nan keu a: {status.position}</p>
           )}
 
-          {/* ZEGO's ACTUAL call screen (UIKit Prebuilt) — mounts with the
-              connected state so joinRoom always has a live host element;
+          {/* ZEGO's ACTUAL call screen (UIKit Prebuilt) — mounted ALWAYS (like
+              the agent side) so joinRoom always has a live host element even
+              when the status flips mid-join (poll/WS → wrap_up race used to
+              unmount it and fail with "call container not mounted");
               collapses to zero height until the Zego session is live. */}
-          {st === "connected" && (
-            <div ref={prebuiltHostRef} className={`zego-call-host ${prebuiltLive ? "live" : ""}`} />
-          )}
+          <div ref={prebuiltHostRef} className={`zego-call-host ${prebuiltLive ? "live" : ""}`} aria-label="Ekran apèl Zego a" />
 
           {/* Connected: live call controls, phone-dialer style (express
               fallback only — the Zego screen brings its own chrome) */}
