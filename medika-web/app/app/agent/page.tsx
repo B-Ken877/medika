@@ -21,6 +21,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth/context";
 import { useSocket } from "@/lib/ws/socket-context";
 import { ApiError } from "@/lib/api/client";
+import { AgentPushPrompt } from "@/components/notifications/AgentPushPrompt";
 import {
   agentDashboard, agentHeartbeat, agentPresence, agentShiftStart, agentShiftEnd,
   agentBreakStart, agentBreakEnd, agentAcceptOffer, agentDeclineOffer,
@@ -125,6 +126,12 @@ export default function AgentHomePage() {
           Kòmanse vakt ou anvan ou vin dispo pou resevwa apèl.
         </div>
       )}
+      {/* Push enrollment for agents (owner request): in-app notifications
+          work, but push never fired for agents because their browser never
+          completed enrollment (no push_subscriptions row → every push
+          suppressed as no_subscriptions). This card is the permanent,
+          explicit one-tap fix on their home screen. */}
+      <AgentPushPrompt />
 
       {/* A. Agent status — the console toolbar: identity, presence, shift,
           and every shift/presence action in one bar. */}

@@ -20,7 +20,7 @@ import { UnreadProvider, useUnread } from "@/components/notifications/UnreadProv
 import { PermissionBootstrap } from "@/components/pwa/PermissionBootstrap";
 import { PaymentRequestWatcher } from "@/components/payment/PaymentRequestWatcher";
 
-function navItems(role: "patient" | "doctor" | "agent") {
+function navItems(role: "patient" | "doctor" | "agent", isSupervisor = false) {
   if (role === "doctor") {
     // Issue #34: concise one-line labels — five destinations must fit cleanly
     // on narrow phones (no wrapping inside the fixed bottom bar).
@@ -37,12 +37,16 @@ function navItems(role: "patient" | "doctor" | "agent") {
     // Contact-center roles (agent / agent_supervisor / admin): the operational
     // workspace is the product for them (brief #17). Kept AFTER the doctor and
     // patient branches — source-contract tests slice the first two returns.
-    return [
+    // The Supervisor workspace (ops) is STAFF-MANAGEMENT tooling: a plain
+    // agent has no access (server enforces requireRole), so the nav item is
+    // hidden for them — supervisors and admins only (owner request).
+    const items = [
       { href: "/app/agent", label: "Espas", icon: Home, exact: true },
       { href: "/app/agent/callbacks", label: "Callbacks", icon: Phone },
-      { href: "/app/agent/ops", label: "Superviz", icon: Bell },
-      { href: "/app/profile", label: "Pwofil", icon: User },
     ];
+    if (isSupervisor) items.push({ href: "/app/agent/ops", label: "Superviz", icon: Bell });
+    items.push({ href: "/app/profile", label: "Pwofil", icon: User });
+    return items;
   }
   return [
     { href: "/app", label: "Akèy", icon: Home, exact: true },
@@ -156,10 +160,12 @@ function AppShellInner({ children }: { children: ReactNode }) {
     );
   }
 
+  const isSupervisor = user.role === "agent_supervisor" || user.role === "admin";
   const items = navItems(
     user.role === "doctor" ? "doctor"
       : ["agent", "agent_supervisor", "admin"].includes(user.role) ? "agent"
       : "patient",
+    isSupervisor,
   );
   const onCallPage = pathname?.startsWith("/app/consultations/") && pathname.endsWith("/call");
   const isConsultationChat =

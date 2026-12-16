@@ -129,7 +129,7 @@ async function routeSession(sessionId, { hub = null, actorId = null } = {}) {
     eventType: 'agent:assignment',
     idempotencyKey: `agent_assignment:${assignment.id}`,
     ...notifications.COPY.agentAssignment,
-    url: `/agent`,
+    url: `/app/agent`,
   }).catch(() => {});
 
   return { routed: true, assignment };

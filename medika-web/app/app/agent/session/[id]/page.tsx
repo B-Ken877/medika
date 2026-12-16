@@ -999,6 +999,27 @@ export default function AgentSessionPage() {
             </div>
           )}
 
+          {/* ── MARK AS COMPLETED (owner request, live session): when the
+              work is done (booking created or the flow reached its end) the
+              agent can close the session RIGHT HERE — completeSession accepts
+              active OR wrap_up, so no forced hang-up-first detour. The same
+              outcome contract as the wrap-up panel below. ── */}
+          {!inWrapUp && s.status === "active" && stage === "booked" && (
+            <div className="stack wrapup">
+              <h3>Clotire sesyon an</h3>
+              <p className="muted small">Travay la fini — w ka make sesyon an konplè kounye a (apèl la ap fèmen tou).</p>
+              <select className="input" value={outcome} onChange={(e) => setOutcome(e.target.value)} aria-label="Rezilta sesyon an">
+                <option value="">Rezilta…</option>
+                {Object.entries(OUTCOME_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+              <textarea className="input" rows={2} placeholder="Nòt rezilta (opsyonèl)" value={outcomeNote} onChange={(e) => setOutcomeNote(e.target.value)} />
+              <button className="btn btn-primary" disabled={busy || !outcome}
+                onClick={() => act(() => agentSessionComplete(token!, sessionId, outcome, outcomeNote)).then(() => router.push("/app/agent"))}>
+                Make sesyon an konplè
+              </button>
+            </div>
+          )}
+
           {/* Notes (internal ops — not part of the member's flow) */}
           {!inWrapUp && (
             <form className="stack" onSubmit={(e) => { e.preventDefault(); if (noteText.trim()) { void act(() => agentSessionNote(token!, sessionId, noteText.trim())).then(() => setNoteText("")); } }}>
