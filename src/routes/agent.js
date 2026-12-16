@@ -780,23 +780,40 @@ router.post('/agent/sessions/:id/call/start', authenticate, requireRole(...AGENT
   if (!session) return;
   if (session.status !== 'active') return res.status(409).json({ error: 'Sesyon an pa aktif' });
   const { zegoCallGrant } = require('../zego');
-  if (!config.zegoCloudAppId || !config.zegoCloudServerSecret) {
+  if (!config.zegoCloudAppId || !config.zegoCloudServerUrl || !config.zegoCloudServerSecret) {
     return res.status(503).json({ error: 'Koneksyon vokal pa disponib kounye a (ZEGOCLOUD pa configure)' });
+  }
+  // Same fail-closed URL validation as /api/call/token (issue #68).
+  let serverUrlProblem = false;
+  try {
+    const parsed = new URL(config.zegoCloudServerUrl);
+    if (parsed.protocol !== 'wss:' && parsed.protocol !== 'ws:') serverUrlProblem = true;
+  } catch { serverUrlProblem = true; }
+  if (serverUrlProblem) {
+    return res.status(503).json({ error: 'Koneksyon vokal pa disponib kounye a' });
   }
   const roomName = `assist_${session.id}`;
   const streamId = `${roomName}_${req.user.id}`;
-  const grant = {
-    appId: config.zegoCloudAppId, serverSecret: config.zegoCloudServerSecret,
-    userId: req.user.id, roomName, streamId, ttlSeconds: 3600,
-  };
-  const token = zegoCallGrant(grant);
-  // UIKit prebuilt token — the agent's session screen renders ZEGO's actual
-  // call UI with it (same experience as the patient side); `token` stays for
-  // the express-engine fallback path.
-  const { zegoKitGrant } = require('../zego');
-  const kitToken = zegoKitGrant(grant);
+  let token;
+  try {
+    token = zegoCallGrant({
+      appId: config.zegoCloudAppId, serverSecret: config.zegoCloudServerSecret,
+      userId: req.user.id, roomName, streamId, ttlSeconds: 3600,
+    });
+  } catch (err) {
+    return res.status(503).json({ error: 'Koneksyon vokal pa disponib kounye a' });
+  }
+  // Same response shape as POST /api/call/token — the assist flow rides the
+  // SAME express-engine session (lib/call/zego-session.ts) as consultations;
+  // the UIKit kitToken experiment is retired.
   const attempt = await lifecycle.callStarted({ sessionId: session.id, actorId: req.user.id, channel: 'in_app_audio', hub: hub(req) });
-  return res.json({ provider: 'zego', token, kitToken, roomName, streamId, appId: config.zegoCloudAppId, attemptId: attempt.id, audioOnly: true });
+  return res.json({
+    provider: 'zego', token,
+    url: config.zegoCloudServerUrl,
+    roomName, participantIdentity: req.user.id,
+    streamId, appId: config.zegoCloudAppId,
+    tokenTtlSeconds: 3600, attemptId: attempt.id, audioOnly: true,
+  });
 }));
 
 router.post('/agent/sessions/:id/call/end', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {

@@ -127,6 +127,12 @@ function generateToken04(appId, userId, secret, effectiveTimeInSeconds, payload)
  * stream — room and stream identity are decided by the server (from the
  * consultation id), never trusted from client input (issue #62).
  *
+ * This grant is now the ONLY call token in the app: the doctor↔patient
+ * consultations AND the assist (contact-center) flow both ride the
+ * express-engine session with it. The zegoKitGrant (UIKit Prebuilt
+ * kitToken) experiment was removed — production patients could not join
+ * the room while the express engine worked everywhere.
+ *
  * @returns {string} token04 string.
  */
 function zegoCallGrant({ appId, serverSecret, userId, roomName, streamId, ttlSeconds }) {
@@ -139,33 +145,4 @@ function zegoCallGrant({ appId, serverSecret, userId, roomName, streamId, ttlSec
   return generateToken04(appId, userId, serverSecret, ttlSeconds, payload);
 }
 
-/**
- * ZegoUIKitPrebuilt kitToken — the format `ZegoUIKitPrebuilt.create(kitToken)`
- * actually parses. Per the SDK's own generateKitTokenForProduction, a kit
- * token is the express token04 for the room, a literal "#", then base64 of
- * {userID, roomID, userName, appID}. The bare token04 we minted before made
- * `create()` mis-parse the string and the room join fail on EVERY browser
- * (patient "Antre nan chanm apèl la echwe" / agent auto-join failure →
- * wrap_up). userName is required by the SDK (it errors on empty), so it
- * carries the userId when no display name is known server-side. The
- * express-engine peer still publishes `<room>_<userId>`; both IDs stay
- * granted inside the token04 payload so the SAME room hosts a UIKit
- * participant and an express agent. The ServerSecret never leaves this file.
- */
-function zegoKitGrant({ appId, serverSecret, userId, roomName, streamId, ttlSeconds, userName = '' }) {
-  const payload = JSON.stringify({
-    room_id: roomName,
-    privilege: { 1: 1, 2: 1 },
-    stream_id_list: [`_${userId}_main`, streamId],
-  });
-  const token = generateToken04(appId, userId, serverSecret, ttlSeconds, payload);
-  const identity = JSON.stringify({
-    userID: userId,
-    roomID: roomName,
-    userName: encodeURIComponent(userName || userId),
-    appID: appId,
-  });
-  return `${token}#${Buffer.from(identity, 'utf8').toString('base64')}`;
-}
-
-module.exports = { ErrorCode, generateToken04, zegoCallGrant, zegoKitGrant };
+module.exports = { ErrorCode, generateToken04, zegoCallGrant };

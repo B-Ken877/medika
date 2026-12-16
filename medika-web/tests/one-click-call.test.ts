@@ -21,7 +21,6 @@ const read = (rel: string) => readFileSync(join(webRoot, rel), "utf8");
 const agentDashboard = read("app/app/agent/page.tsx");
 const agentSession = read("app/app/agent/session/[id]/page.tsx");
 const assist = read("app/app/assist/page.tsx");
-const prebuilt = read("lib/call/assist-prebuilt.ts");
 
 describe("one click, straight to the call", () => {
   describe("agent: Accept IS the call", () => {
@@ -48,9 +47,10 @@ describe("one click, straight to the call", () => {
       expect(agentSession.match(/setAutoJoinPending\(false\)/g)?.length).toBe(1);
     });
 
-    it("Zego prebuilt joins with no pre-join confirmation view", () => {
-      expect(prebuilt).toContain("showPreJoinView: false");
-      expect(prebuilt).toContain("turnOnMicrophoneWhenJoining: true");
+    it("the agent call rides the SAME express engine as consultations (embedded, not full screen)", () => {
+      expect(agentSession).toContain('from "@/lib/call/zego-session"');
+      expect(agentSession).toContain("new ZegoCallSession()");
+      expect(agentSession).not.toContain('className="call-shell"');
     });
   });
 
@@ -61,11 +61,12 @@ describe("one click, straight to the call", () => {
       expect(assist).toContain("void ensureMicAccess();");
     });
 
-    it("the call auto-joins on connected — no connect-audio step on the happy path", () => {
+    it("the call auto-joins on connected — the full-screen call page IS the join (no connect-audio step)", () => {
       expect(assist).toContain('status?.status !== "connected"');
-      expect(assist).toContain("void startAudio();");
-      // The failure-screen retry label must never be part of the happy path.
-      expect(assist).toContain("audioFailed &&");
+      expect(assist).toContain('router.push("/app/assist/call")');
+      // The call page joins on mount (eligibility loop → token → session).
+      const callPage = read("app/app/assist/call/page.tsx");
+      expect(callPage).toContain("new ZegoCallSession()");
     });
   });
 });

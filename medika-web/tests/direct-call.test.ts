@@ -24,34 +24,34 @@ describe("assist screen is a direct in-app call (no callback-first)", () => {
     expect(assist).not.toContain("Mande yon ajan kounye a");
   });
 
-  it("audio connects AUTOMATICALLY when the agent accepts — one token per session", () => {
+  it("the call screen opens AUTOMATICALLY when the agent accepts — one navigation per session", () => {
     expect(assist).toContain('status?.status !== "connected"');
-    expect(assist).toContain("autoAudioFor.current === sid || audioRef.current");
-    expect(assist).toContain("void startAudio()");
+    expect(assist).toContain("navigatedFor.current === sid");
+    expect(assist).toContain('router.push("/app/assist/call")');
     // The old manual join gate is gone: no "Konekte odyo a" button anywhere.
     expect(assist).not.toContain("Konekte odyo a");
   });
 
-  it("the remote stream is actually attached and playable (bug fixed)", () => {
-    expect(assist).toContain("session.attachRemote(remoteAudioRef.current)");
-    expect(assist).toContain("<audio ref={remoteAudioRef} autoPlay playsInline");
-    expect(assist).toContain("onAutoplayBlocked: () => setAudioBlocked(true)");
-    // smallest autoplay recovery, never a form
-    expect(assist).toContain("Koute apèl la");
-    expect(read("../lib/call/assist-audio.ts")).toContain("async resumeRemoteAudio()");
+  it("the full-screen call page owns the remote stream (express engine, hidden audio host)", () => {
+    const callPage = read("../app/app/assist/call/page.tsx");
+    expect(callPage).toContain("attachAudioToHost(remoteAudioRef.current, stream)");
+    expect(callPage).toContain("el.autoplay = true");
+    expect(callPage).toContain("session.noteConnected()");
+    // Queue page keeps the mic probe (permission prompt fires while queued).
+    expect(assist).toContain("getUserMedia({ audio: true })");
+    expect(assist).toContain("NotAllowedError");
   });
 
   it("microphone permission is probed at call entry with honest recovery", () => {
-    expect(assist).toContain("getUserMedia({ audio: true })");
-    expect(assist).toContain("NotAllowedError");
     expect(assist).toContain("Mikro pa otorize");
     expect(assist).toContain("Eseye ankò");
   });
 
   it("connected state exposes the required controls: mic, end call, duration", () => {
-    expect(assist).toContain("Fèmi mikro");
-    expect(assist).toContain("Finis apèl la");
-    expect(assist).toContain("call-timer");
+    const callPage = read("../app/app/assist/call/page.tsx");
+    expect(callPage).toContain("Aktive mikwo a");
+    expect(callPage).toContain("Fini apèl la");
+    expect(callPage).toContain('setInterval(() => setSeconds((s) => s + 1), 1_000)');
   });
 
   it("callback is a SECONDARY collapsed fallback — never the default entry", () => {
@@ -65,9 +65,12 @@ describe("assist screen is a direct in-app call (no callback-first)", () => {
       .toBeLessThan(assist.indexOf("Nimewo pou n rele w"));
   });
 
-  it("audio resources are released on wrap-up, cancel and unmount", () => {
-    expect(assist).toContain("audioRef.current?.disconnect()");
-    expect(assist.match(/audioRef\.current\?\.disconnect\(\)/g)?.length).toBeGreaterThanOrEqual(3);
+  it("audio resources are released on hang-up, wrap-up and unmount (call page)", () => {
+    const callPage = read("../app/app/assist/call/page.tsx");
+    expect(callPage).toContain("void zg.disconnect()");
+    expect(callPage).toContain("endAssistCall(token!, sessionIdRef.current!)");
+    // Unmount teardown: the engine never leaks mid-navigation.
+    expect(callPage).toMatch(/useEffect\(\(\) => \(\) => \{/);
   });
 
   it("preserved contract: WS updates + polling fallback + ?doctor= preference", () => {
@@ -88,24 +91,28 @@ describe("assist screen is a direct in-app call (no callback-first)", () => {
     expect(lifecycle).toContain("outcome: 'patient_disconnected'");
   });
 
-  it("the call screen is ZEGO's ACTUAL UIKit Prebuilt UI (not a replica)", () => {
-    const prebuilt = read("../lib/call/assist-prebuilt.ts");
-    expect(prebuilt).toContain('@zegocloud/zego-uikit-prebuilt');
-    expect(prebuilt).toContain("joinRoom");
-    expect(prebuilt).toContain("showPreJoinView: false");
-    // Leaving via Zego's own hang-up ends the SERVER session — never a silent leave.
-    expect(prebuilt).toContain("onLeaveRoom");
-    const page = assist;
-    expect(page).toContain("zego-call-host");
-    expect(page).toContain("prebuiltHostRef");
-    expect(page).toContain("AssistPrebuiltSession");
-    // Fallback stays: without a kitToken the express bridge still works.
-    expect(page).toContain("AssistAudioSession");
-    const endpoints = read("../lib/api/endpoints.ts");
-    expect(endpoints).toContain("kitToken?: string");
+  it("the call screen is the SAME proven engine + UI as the doctor↔patient consultation call (owner request)", () => {
+    // The full-screen call page rides the express-engine ZegoCallSession —
+    // the exact machinery /app/consultations/[id]/call uses — with the same
+    // token shape (url, participantIdentity, tokenTtlSeconds). The UIKit
+    // Prebuilt kitToken experiment is RETIRED.
+    const callPage = read("../app/app/assist/call/page.tsx");
+    expect(callPage).toContain('from "@/lib/call/zego-session"');
+    expect(callPage).toContain("new ZegoCallSession()");
+    expect(callPage).toContain('"voice"');
+    expect(callPage).toContain("call-shell");
+    expect(callPage).toContain("getAssistCallToken(token, sessionId)");
+    expect(callPage).toContain("endAssistCall(token!, sessionIdRef.current!)");
+    // The queue page navigates to the full-screen call the moment the agent
+    // accepts — exactly ONE navigation per session.
+    expect(assist).toContain('router.push("/app/assist/call")');
+    expect(assist).toContain("navigatedFor.current === sid");
+    // The retired machinery is gone for good: no UIKit, no kitToken.
+    expect(read("../lib/api/endpoints.ts")).not.toContain("kitToken?: string");
     const zego = read("../../src/zego.js");
-    expect(zego).toContain("zegoKitGrant");
+    expect(zego).not.toContain("function zegoKitGrant");
     const route = read("../../src/routes/assist.js");
-    expect(route).toContain("zegoKitGrant(grant)");
+    expect(route).toContain("url: cfg.zegoCloudServerUrl");
+    expect(route).toContain("participantIdentity: req.user.id");
   });
 });
