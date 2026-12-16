@@ -79,14 +79,16 @@ router.post('/agent/shift/break/start', authenticate, requireRole(...AGENT_ROLES
   const result = await lifecycle.startBreak({ agentId: req.user.id, hub: hub(req) });
   if (!result.ok && result.reason === 'no_active_shift') return res.status(409).json({ error: 'Pa gen vakt aktif' });
   if (result.ok) return res.json({ availability: result.presence.availability });
-  return res.status(409).json({ error: result.reason });
+  // The only remaining failure path is a live/wrap-up session blocking the
+  // break — a user-safe Creole line, never a raw internal reason code.
+  return res.status(409).json({ error: 'Gen yon sesyon aktif — fini l anvan ou pran repo.' });
 }));
 
 router.post('/agent/shift/break/end', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {
   const result = await lifecycle.endBreak({ agentId: req.user.id, hub: hub(req) });
   if (!result.ok && result.reason === 'no_active_shift') return res.status(409).json({ error: 'Pa gen vakt aktif' });
   if (result.ok) return res.json({ availability: result.presence.availability });
-  return res.status(409).json({ error: result.reason });
+  return res.status(409).json({ error: 'Ou pa nan repo kounye a.' });
 }));
 
 /** Explicit availability change — validated server-side (brief #5 table). */

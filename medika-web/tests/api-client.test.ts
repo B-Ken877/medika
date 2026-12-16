@@ -55,15 +55,25 @@ describe("apiFetch", () => {
 
   it("normalizes 401 into an ApiError with code unauthorized", async () => {
     (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
-      jsonResponse({ error: "Invalid token" }, 401),
+      jsonResponse({ error: "Sesyon ou a fini oswa idantifyan yo pa kòrèk. Tanpri, konekte ankò." }, 401),
     );
     const err = await apiFetch("/api/profile", { token: "bad" }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     const apiErr = err as ApiErrorT;
     expect(apiErr.code).toBe("unauthorized");
     expect(apiErr.status).toBe(401);
-    // User-safe French message, no backend internals:
-    expect(apiErr.message).not.toContain("Invalid token");
+    // Backend-authored messages win (issue: generic 409 text hid the wrap-up
+    // guard); the server now sends user-safe Creole on every error line.
+    expect(apiErr.message).toContain("Sesyon ou a fini");
+  });
+
+  it("falls back to the generic status mapping when the body has no error line", async () => {
+    (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+      jsonResponse({ ok: false }, 409),
+    );
+    const err = (await apiFetch("/api/x", { method: "POST", body: {}, token: "t" }).catch((e: unknown) => e)) as ApiErrorT;
+    expect(err.status).toBe(409);
+    expect(err.message).toBe("Gen yon konfli — enfòmasyon sa a egziste deja.");
   });
 
   it("maps network failures to a French, code=network ApiError", async () => {

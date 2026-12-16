@@ -51,18 +51,20 @@ async function authenticate(req, res, next) {
   try {
     const header = req.headers.authorization;
     if (!header || !header.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Missing authorization header' });
+      // User-safe Creole: the client now surfaces the backend's own error
+      // line, so every `error` string must be presentable to a member.
+      return res.status(401).json({ error: 'Sesyon ou a fini oswa idantifyan yo pa kòrèk. Tanpri, konekte ankò.' });
     }
     const token = header.substring(7).trim();
     let payload;
     try {
       payload = verifyToken(token);
     } catch {
-      return res.status(401).json({ error: 'Invalid token' });
+      return res.status(401).json({ error: 'Sesyon ou a fini oswa idantifyan yo pa kòrèk. Tanpri, konekte ankò.' });
     }
     const { rows } = await query('SELECT * FROM users WHERE id = $1', [payload.sub]);
     const user = rows[0];
-    if (!user) return res.status(401).json({ error: 'Invalid token' });
+    if (!user) return res.status(401).json({ error: 'Sesyon ou a fini oswa idantifyan yo pa kòrèk. Tanpri, konekte ankò.' });
     req.user = { id: user.id, username: user.username, role: user.role, name: user.name };
     next();
   } catch (err) {
