@@ -20,6 +20,11 @@ export interface AssistAudioOptions {
   token: string;
   roomName: string;
   userId: string;
+  /** Public engine endpoint (wss://…) from the server's ZEGO console config —
+   *  always the token endpoint's `url` value; the derived fallback below only
+   *  covers legacy deploy skew. Never hardcode: projects live on different
+   *  ZEGO domains (e.g. …-api.zegocloud.com vs …-api.coolzcloud.com). */
+  server?: string;
   /** Fired when the browser's autoplay policy blocks the remote stream —
    *  the UI may then offer the smallest enable-audio action. */
   onAutoplayBlocked?: () => void;
@@ -60,9 +65,9 @@ export class AssistAudioSession {
     const mod = (await import("zego-express-engine-webrtc")) as unknown as {
       ZegoExpressEngine: new (appID: number, server: string) => ZegoEngineLike;
     };
-    // The SDK ships "wss://webliveroom{appID}-api.zegocloud.com/ws" style URLs;
-    // the server URL comes from the token endpoint (server-side config).
-    const server = (this.opts as unknown as { server?: string }).server ?? `wss://webliveroom${this.opts.appId}-api.zegocloud.com/ws`;
+    // The SDK accepts "wss://webliveroom{appID}-api.<domain>/ws" style URLs;
+    // the authoritative value is the token endpoint's `url` (server config).
+    const server = this.opts.server ?? `wss://webliveroom${this.opts.appId}-api.zegocloud.com/ws`;
     const engine = new mod.ZegoExpressEngine(this.opts.appId, server);
     this.engine = engine;
     await engine.loginRoom(this.opts.roomName, this.opts.token, { userID: this.opts.userId, userName: this.opts.userId }, { userUpdate: true });

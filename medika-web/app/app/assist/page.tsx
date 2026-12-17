@@ -230,7 +230,7 @@ function AssistScreen() {
         return;
       }
       // Deploy-skew fallback: the minimal express-engine room bridge.
-      const session = new AssistAudioSession({ appId: t.appId, token: t.token, roomName: t.roomName, userId: user?.id ?? "patient", onAutoplayBlocked: () => setAudioBlocked(true) });
+      const session = new AssistAudioSession({ appId: t.appId, token: t.token, roomName: t.roomName, userId: user?.id ?? "patient", server: t.url, onAutoplayBlocked: () => setAudioBlocked(true) });
       session.attachRemote(remoteAudioRef.current);
       await session.connect();
       audioRef.current = session;

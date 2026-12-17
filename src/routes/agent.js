@@ -723,7 +723,7 @@ router.post('/agent/sessions/:id/call/start', authenticate, requireRole(...AGENT
   if (!session) return;
   if (session.status !== 'active') return res.status(409).json({ error: 'Sesyon an pa aktif' });
   const { zegoCallGrant } = require('../zego');
-  if (!config.zegoCloudAppId || !config.zegoCloudServerSecret) {
+  if (!config.zegoCloudAppId || !config.zegoCloudServerSecret || !config.zegoCloudServerUrl) {
     return res.status(503).json({ error: 'Koneksyon vokal pa disponib kounye a (ZEGOCLOUD pa configure)' });
   }
   const roomName = `assist_${session.id}`;
@@ -733,7 +733,7 @@ router.post('/agent/sessions/:id/call/start', authenticate, requireRole(...AGENT
     userId: req.user.id, roomName, streamId, ttlSeconds: 3600,
   });
   const attempt = await lifecycle.callStarted({ sessionId: session.id, actorId: req.user.id, channel: 'in_app_audio', hub: hub(req) });
-  return res.json({ provider: 'zego', token, roomName, streamId, appId: config.zegoCloudAppId, attemptId: attempt.id, audioOnly: true });
+  return res.json({ provider: 'zego', token, url: config.zegoCloudServerUrl, roomName, streamId, appId: config.zegoCloudAppId, attemptId: attempt.id, audioOnly: true });
 }));
 
 router.post('/agent/sessions/:id/call/end', authenticate, requireRole(...AGENT_ROLES), guard(async (req, res) => {

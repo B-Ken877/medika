@@ -349,7 +349,7 @@ router.get('/assist/sessions/:id/call-token', authenticate, async (req, res, nex
     }
     const { zegoCallGrant, zegoKitGrant } = require('../zego');
     const { config: cfg } = require('../config');
-    if (!cfg.zegoCloudAppId || !cfg.zegoCloudServerSecret) {
+    if (!cfg.zegoCloudAppId || !cfg.zegoCloudServerSecret || !cfg.zegoCloudServerUrl) {
       return res.status(503).json({ error: 'Koneksyon vokal pa disponib kounye a' });
     }
     const roomName = `assist_${session.id}`;
@@ -363,11 +363,11 @@ router.get('/assist/sessions/:id/call-token', authenticate, async (req, res, nex
       ttlSeconds: 3600,
     };
     const token = zegoCallGrant(grant);
-    // UIKit prebuilt token — the patient's /app/assist screen renders ZEGO's
+    // UIKit prebuilt token — the patient's /app/assist screen renders Zego's
     // actual call UI with it; `token` stays for the express-engine fallback.
     const kitToken = zegoKitGrant(grant);
     await lifecycle.callStarted({ sessionId: session.id, actorId: req.user.id, channel: 'in_app_audio', hub: hub(req) });
-    return res.json({ provider: 'zego', token, kitToken, roomName, streamId, appId: cfg.zegoCloudAppId, audioOnly: true });
+    return res.json({ provider: 'zego', token, kitToken, url: cfg.zegoCloudServerUrl, roomName, streamId, appId: cfg.zegoCloudAppId, audioOnly: true });
   } catch (err) { next(err); }
 });
 

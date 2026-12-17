@@ -277,7 +277,7 @@ export default function AgentSessionPage() {
     setBusy(true); setError(null);
     try {
       const t = await agentCallStart(token, sessionId);
-      const s = new AssistAudioSession({ appId: t.appId, token: t.token, roomName: t.roomName, userId: user?.id ?? "agent" });
+      const s = new AssistAudioSession({ appId: t.appId, token: t.token, roomName: t.roomName, userId: user?.id ?? "agent", server: t.url });
       s.attachRemote(remoteRef.current);
       await s.connect();
       audioRef.current = s;
