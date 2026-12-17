@@ -160,7 +160,7 @@ function callbacks() {
     reconnecting: 0,
     reconnected: 0,
     unexpected: 0,
-    failed: [] as Array<"permission" | "generic">,
+    failed: [] as Array<"permission" | "generic" | "service">,
     partnerJoined: 0,
     partnerLeft: 0,
     renewals: 0,
@@ -265,6 +265,21 @@ describe("ZegoCallSession", () => {
     expect(c.reconnecting).toBe(1);
     expect(c.reconnected).toBe(1);
     expect(c.unexpected).toBe(2);
+  });
+
+  // Owner report: "calling system not working at all" — a frozen/expired
+  // ZEGO account surfaces as a roomStateChanged LOGIN_FAILED event (verified
+  // live: [room, "LOGIN_FAILED", 1001004, "appid invalid"]) while loginRoom
+  // itself resolves. The session must classify it as the SERVICE failure
+  // kind — honest "provider is down" copy, not "try again later".
+  it("classifies a LOGIN_FAILED room event before first connect as a service failure", async () => {
+    const { cb, c } = callbacks();
+    const s = new ZegoCallSession();
+    sessions.push(s);
+    await s.connect(zegoTokenResponse(), user, "video", cb);
+    const fire = rec.handlers.get("roomStateChanged")!;
+    fire("medika_cons-1", "LOGIN_FAILED", 1001004);
+    expect(c.failed).toEqual(["service"]);
   });
 
   it("plays and surfaces remote streams; filters its own; handles DELETE", async () => {

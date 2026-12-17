@@ -127,6 +127,76 @@ router.get('/health', (req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
 });
 
+// ─── Call system diagnostics (owner request: "calling system not working") ──
+// A GET any authenticated staff/user can run to answer "is the calling system
+// healthy?" WITHOUT driving a full call. Reports the three failure classes
+// seen in production:
+//   1. unconfigured        — ZEGOCLOUD_* env vars missing (503 on token)
+//   2. unreachable         — the engine endpoint's host does not resolve
+//                            (ZegoCloud removes the per-app access DNS when
+//                            the account is frozen — e.g. free package
+//                            expired after 30 days / 10,000 minutes). The
+//                            browser engine then fails every loginRoom
+//                            opaquely; this endpoint makes that visible.
+//   3. ok                  — configuration present and the endpoint host
+//                            resolves. (DNS reachability is necessary, not
+//                            sufficient: a frozen account can also reject at
+//                            login with 1000000101 — but the DNS check alone
+//                            catches the frozen-account case we hit.)
+// The appId is client-visible by design (the engine needs it); the secret is
+// NEVER included — only booleans about its presence/shape.
+router.get('/call/diagnostics', authenticate, async (req, res) => {
+  const appId = config.zegoCloudAppId;
+  const serverUrl = config.zegoCloudServerUrl;
+  const secretPresent = typeof config.zegoCloudServerSecret === 'string' && config.zegoCloudServerSecret.length === 32;
+
+  if (!appId || !serverUrl || !secretPresent) {
+    return res.json({
+      status: 'unconfigured',
+      appIdConfigured: Boolean(appId),
+      serverUrlConfigured: Boolean(serverUrl),
+      secretConfigured: secretPresent,
+      hint: 'ZEGOCLOUD_APP_ID / ZEGOCLOUD_SERVER_URL / ZEGOCLOUD_SERVER_SECRET manke nan konfigirasyon sèvè a.',
+    });
+  }
+  const urlProblem = zegoServerUrlProblem(serverUrl);
+  if (urlProblem) {
+    return res.json({ status: 'misconfigured', problem: urlProblem, hint: 'ZEGOCLOUD_SERVER_URL pa bon — li dwe yon URL WebSocket (wss://…) konsòl ZEGO a bay.' });
+  }
+
+  // Resolve the endpoint host (the engine's loginRoom target). A NXDOMAIN
+  // here means ZegoCloud is not serving this app — the frozen/expired
+  // account signature.
+  let host = null;
+  try { host = new URL(serverUrl).hostname; } catch { host = null; }
+  if (!host) {
+    return res.json({ status: 'misconfigured', problem: 'URL pa ka analize.', hint: 'ZEGOCLOUD_SERVER_URL pa bon.' });
+  }
+  let dns = null;
+  try {
+    const { Resolver } = require('dns').promises;
+    const resolver = new Resolver();
+    dns = await resolver.resolve4(host).then((a) => ({ ok: true, addresses: a.slice(0, 2) })).catch((e) => ({ ok: false, code: e.code || 'ERROR' }));
+  } catch (e) {
+    dns = { ok: false, code: 'DNS_ERROR' };
+  }
+  if (!dns.ok) {
+    return res.json({
+      status: 'unreachable',
+      appId,
+      host,
+      dnsCode: dns.code,
+      hint: 'Domèn sèvè apèl ZEGO a pa rezolu (DNS ' + dns.code + '). Si kont ZEGOCLOUD ou a frize (pake gratis 30 jou / 10,000 minit fini), konsòl la pa sèvi app sa a ankò — ranouvle pake a oswa fè upgrade nan konsòl ZEGOCLOUD, apre sa tcheke ankò.',
+    });
+  }
+  return res.json({
+    status: 'ok',
+    appId,
+    host,
+    hint: 'Konfigirasyon apèl la sanble bon.',
+  });
+});
+
 module.exports = router;
 // Exported for direct unit tests of the fail-closed configuration gate.
 module.exports.zegoServerUrlProblem = zegoServerUrlProblem;

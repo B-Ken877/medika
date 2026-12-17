@@ -108,7 +108,7 @@ export interface ZegoSessionCallbacks {
   /** Room dropped or we were kicked without the user hanging up. */
   onUnexpectedDisconnect(): void;
   /** Initial connect failed; `kind: "permission"` = mic/cam denial. */
-  onConnectFailed(kind: "permission" | "generic"): void;
+  onConnectFailed(kind: "permission" | "generic" | "service", zegoErrorCode?: number): void;
   /** Partner published a stream into the room (status text only). */
   onPartnerJoined(): void;
   onPartnerLeft(): void;
@@ -167,8 +167,16 @@ export class ZegoCallSession {
 
     engine.on("roomStateChanged", (...args: unknown[]) => {
       if (this.ended) return;
-      const [roomID, reason] = args as [string, string];
+      const [roomID, reason, errorCode] = args as [string, string, number];
       if (roomID && roomID !== this.roomName) return;
+      // LOGIN_FAILED is how a DEAD provider account surfaces (verified live:
+      // roomStateChanged [room, "LOGIN_FAILED", 1001004, "appid invalid"]
+      // while loginRoom itself resolves) — the service-side failure kind
+      // shows honest copy instead of "try again later".
+      if (reason === "LOGIN_FAILED" && !this.connectedOnce) {
+        cb.onConnectFailed("service", errorCode);
+        return;
+      }
       if (reason === "RECONNECTING") {
         // ZEGO IS automatically retrying — the label is TRUE.
         cb.onReconnecting();
@@ -284,7 +292,21 @@ export class ZegoCallSession {
     } catch (err) {
       if (this.ended) return;
       if (isPermissionError(err)) cb.onConnectFailed("permission");
-      else cb.onConnectFailed("generic");
+      else {
+        // loginRoom rejected / endpoint unreachable: the ZEGO service side
+        // is not serving this app (expired/frozen provider account, dead
+        // access host). Distinguish it from transient network trouble —
+        // "try again later" copy on a dead service is a lie (owner request).
+        // The SDK rejects with a plain {code, msg} (no name/message —
+        // verified live); read both shapes.
+        const e = err as { errorCode?: number; code?: number };
+        const zegoCode = e?.errorCode ?? e?.code;
+        if (typeof zegoCode === "number") {
+          cb.onConnectFailed("service", zegoCode);
+        } else {
+          cb.onConnectFailed("generic");
+        }
+      }
     }
   }
 

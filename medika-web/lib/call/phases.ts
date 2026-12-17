@@ -38,8 +38,13 @@ export type CallPhase =
 
 /** Why a call landed in "failed" — drives the user-facing copy.
  *  "ineligible" (issue #56): terminal consultation status or the bounded
- *  eligibility wait ran out — NOT a transient failure; no auto-retry. */
-export type CallFailureKind = "generic" | "permission" | "ineligible";
+ *  eligibility wait ran out — NOT a transient failure; no auto-retry.
+ *  "service": the room login itself was rejected/unreachable — the ZEGO
+ *  service side (expired/frozen provider account, dead endpoint). Retrying
+ *  the SAME config cannot help; the copy must say so instead of "try again
+ *  later" (owner request: calling system broke silently when the ZEGO free
+ *  package expired). */
+export type CallFailureKind = "generic" | "permission" | "ineligible" | "service";
 
 export type CallEvent =
   /** Remote media subscribed / session fully up — the call is live. */

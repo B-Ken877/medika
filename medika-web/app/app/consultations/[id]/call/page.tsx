@@ -299,7 +299,9 @@ function CallScreen() {
               setStatusText(
                 kind === "permission"
                   ? "Nou pa gen pèmisyon mikwo/kamera. Oktroye pèmisyon yo nan navigatè a, apre sa eseye ankò."
-                  : "Nou pa rive jwenn sèvis apèl la. Tanpri, eseye ankò pita.",
+                  : kind === "service"
+                    ? "Sèvis apèl la pa reponn kounye a — pwoblèm se sou sèvis telekominikasyon an, pa sou telefòn ou. Ekip Medika ap travay sou sa. Eseye ankò pita."
+                    : "Nou pa rive jwenn sèvis apèl la. Tanpri, eseye ankò pita.",
               );
             },
             onPartnerJoined: () => {

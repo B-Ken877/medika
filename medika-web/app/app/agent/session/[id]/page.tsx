@@ -378,7 +378,20 @@ export default function AgentSessionPage() {
       callRef.current?.disconnect();
       callRef.current = null;
       setAudio(false);
-      setError(err instanceof ApiError ? err.message : "Odyo a pa konekte — pasyan an ap resevwa yon notifikasyon.");
+      // Provider-side rejection (expired/frozen ZEGO account, dead access
+      // host): retrying cannot help — surface the honest cause instead of
+      // the generic "patient will be notified" copy (owner request).
+      // NOTE: the SDK rejects loginRoom with a plain {code, msg} object (no
+      // name/message/errorCode — verified live); read both shapes.
+      const zegoCode = (err as { errorCode?: number; code?: number })?.errorCode
+        ?? (err as { code?: number })?.code;
+      if (typeof zegoCode === "number") {
+        setError(`Sèvis apèl vokal la pa reponn (kòt ZEGO ${zegoCode}) — se yon pwoblèm sèvè telekominikasyon, pa kòt ou. Si l kontinye, siyale yon supervizè.`);
+      } else if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError("Odyo a pa konekte — pasyan an ap resevwa yon notifikasyon.");
+      }
     } finally { setAutoJoinPending(false); setBusy(false); }
   };
 

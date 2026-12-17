@@ -95,3 +95,29 @@ describe('POST /api/call/token with a non-WebSocket ZEGOCLOUD_SERVER_URL', () =>
     expect(JSON.stringify(res.body)).not.toContain('livekit');
   });
 });
+
+// ─── GET /api/call/diagnostics (owner report: calling system broken) ────────
+// The frozen/expired ZEGO account case: the per-app access host stops
+// resolving (verified live — authoritative NXDOMAIN for the production
+// appId's webliveroom host). The diagnostics endpoint must classify the
+// three failure modes honestly WITHOUT exposing the server secret.
+describe('GET /api/call/diagnostics', () => {
+  it('requires authentication', async () => {
+    const res = await r.get('/api/call/diagnostics');
+    expect(res.status).toBe(401);
+  });
+
+  it('reports a status object and never leaks the server secret', async () => {
+    const res = await r.get('/api/call/diagnostics')
+      .set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    expect(['unconfigured', 'misconfigured', 'unreachable', 'ok']).toContain(res.body.status);
+    expect(res.body).toHaveProperty('hint');
+    expect(JSON.stringify(res.body)).not.toContain('SERVER_SECRET');
+    // The secret VALUE never appears regardless of configuration state.
+    const cfg = (await import('../src/config.js')).config;
+    if (cfg.zegoCloudServerSecret) {
+      expect(JSON.stringify(res.body)).not.toContain(cfg.zegoCloudServerSecret);
+    }
+  });
+});
